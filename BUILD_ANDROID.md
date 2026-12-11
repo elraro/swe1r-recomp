@@ -6,11 +6,12 @@ and started by SDL's Java activity. The Gradle project is in `android/`.
 
 ## What runs where
 
-- **ABIs: `armeabi-v7a` and `x86` only.** The game keeps pointers in 32-bit slots (retail data
-  layout, data relocations, the hook table), so there is no 64-bit build. A phone whose CPU can
-  no longer run 32-bit apps cannot run it. That includes many recent arm64-only phones, such as
-  Pixel 7 and later and others built on ARMv9 cores without AArch32. `x86` is for the emulator
-  (an image that lists `x86` in `ro.product.cpu.abilist`) and x86 Chromebooks.
+- **ABIs: `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`.** The game keeps pointers in 32-bit slots
+  (retail data layout, asset files patched in place, the hook table). The 32-bit ABIs compile it
+  natively. The 64-bit ABIs compile it for wasm32, where pointers are 32 bits too, translate that
+  to C with wasm2c and build the C natively (see "The 64-bit build" below). Every current phone
+  runs one of them, including arm64-only ones (Pixel 7 and later, ARMv9 cores without AArch32);
+  Android picks `arm64-v8a` there.
 - Vulkan 1.0 is required (Android 7.0, API 24, and later).
 - Game assets are not included. Copy `data/` and `SWEP1RCR.EXE` from an installed copy of the
   PC game into a folder named `SWE1R` at the top of the device's shared storage:
@@ -48,7 +49,11 @@ and started by SDL's Java activity. The Gradle project is in `android/`.
   (`sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35"`)
 - Python 3 with `jinja2` (the code generators run at build time)
 - The submodules: `git submodule update --init` (`third_party/SDL` is SDL 3.4.22,
-  `third_party/smushplay` the video player)
+  `third_party/smushplay` the video player, `third_party/zlib` zlib 1.3.1 for the wasm build)
+- For `arm64-v8a` and `x86_64`: [wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) 34
+  and [WABT](https://github.com/WebAssembly/wabt/releases) 1.0.42 (its `wasm2c` must match the
+  runtime in `third_party/wasm2c-rt`), unpacked anywhere. Without them Gradle warns and builds the
+  32-bit ABIs only.
 
 The smushplay patch (`third_party/patches/smushplay-port.patch`) is applied by CMake when the
 submodule is still unpatched.
@@ -57,8 +62,11 @@ submodule is still unpatched.
 
 ```sh
 cd android
-./gradlew assembleDebug
+WASI_SDK_PATH=/path/to/wasi-sdk-34.0-x86_64-linux WABT_PATH=/path/to/wabt-1.0.42 \
+  ./gradlew assembleDebug
 ```
+
+(`-Pswr.wasiSdk=...` and `-Pswr.wabt=...` work too.)
 
 If the `python3` CMake finds has no `jinja2`, name one that does:
 `./gradlew assembleDebug -Pswr.python=/usr/bin/python3` (or `SWR_PYTHON=/usr/bin/python3`).
@@ -70,8 +78,9 @@ directly:
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-CI (`.github/workflows/android.yml`) builds it on every push and pull request and uploads it as
-the workflow artifact `swe1r-android-<commit>`. A push of several commits builds its newest one.
+CI (`.github/workflows/android.yml`) downloads pinned wasi-sdk and WABT releases, builds the APK
+with all four ABIs on every push and pull request, and uploads it as the workflow artifact
+`swe1r-android-<commit>`. A push of several commits builds its newest one.
 Each CI run signs with a fresh debug key, so a CI APK does not install over one from another run:
 uninstall first. Uninstalling deletes the app's own folder, but not `/sdcard/SWE1R`.
 
@@ -87,6 +96,35 @@ uninstall first. Uninstalling deletes the app's own folder, but not `/sdcard/SWE
   NDK's clang needs for it). On ARM, the retail x87 instructions (`fsin`, `fcos`, `fsqrt`, the FPU
   control word) fall back to libm, so float results can differ from retail in the last bits.
 - `-fsigned-char`: ARM's `char` is unsigned by default; the game assumes x86's signed `char`.
+
+## The 64-bit build
+
+`cmake/WasmPort.cmake` (option `SWR_PORT_WASM`, on for 64-bit Android ABIs):
+
+1. An inner CMake build of this repository with wasi-sdk (`SWR_GUEST`) compiles the game, its
+   Win32/DirectX stand-ins (`port_ddraw.c`, `port_w32.c`, `port_a3d.c`, ...) and smushplay for
+   wasm32: `swe1r_guest.wasm`. Struct layouts, pointer sizes and data relocations are those of
+   the 32-bit builds.
+2. `wasm2c` turns it into C (16 files).
+3. That C is compiled for the target with the wasm2c runtime (`third_party/wasm2c-rt`) and the
+   native side: SDL, `port_vulkan.c`, `port_input.c`, `port_android.c` and `src/Port/wasm/host_*.c`.
+   What the game imports from it is listed in `src/Port/wasm/imports.txt`: SDL calls (SDL objects
+   become handles, events are copied in), Vulkan presentation, touch/gamepad state, and WASI
+   for files and clocks, on the device's own file system.
+
+Differences from the 32-bit builds:
+
+- One thread. The audio mixer and the game's music-streaming thread run from the game's event
+  loop (`port_a3d_pump`, `Port_RunWaitingThreads`) instead of their own threads.
+- The game runs on a thread with a 64 MiB native stack. A memory access outside the wasm memory
+  crashes like a native one would (guard pages, no trap handler); one inside it, such as through
+  a null pointer, reads or writes wasm memory instead of crashing.
+- Some CPU cost for the translation; the game is from 1999.
+- `swr_global_sizes` is read back from the wasm object (`gen_owned_globals.py` reads wasm objects
+  as well as ELF ones).
+
+The same path builds a 64-bit Linux port: `cmake -DSWR_PORT_LINUX=ON -DSWR_PORT_WASM=ON
+-DWASI_SDK_PATH=... -DWABT_PATH=...` (needs 64-bit SDL3 and Vulkan instead of the i686 ones).
 
 ## Controls
 
@@ -117,6 +155,11 @@ port too.
 The back button acts as Escape.
 
 ## Runtime notes
+
+- Tested without game assets (they are not in the repository): on an Android 14 x86_64 emulator
+  (64-bit only) the `x86_64` build finds the game folder, builds the hook table, and initializes
+  Vulkan and audio, then stops in `swrText_InitFonts` for lack of the font data, the same point
+  the 32-bit builds reach without assets. `arm64-v8a` is built but was not run here.
 
 - The screen stays in landscape, fullscreen. The game's frame is letterboxed (aspect kept) into
   the screen, and touch and mouse positions map back to the game's coordinates.
