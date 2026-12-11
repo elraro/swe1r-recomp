@@ -119,9 +119,15 @@ Differences from the 32-bit builds:
 - The game runs on a thread with a 64 MiB native stack. A memory access outside the wasm memory
   crashes like a native one would (guard pages, no trap handler); one inside it, such as through
   a null pointer, reads or writes wasm memory instead of crashing.
+- wasm checks the type of every call through a function pointer; the decompiled game makes some
+  with a different parameter list, which native builds just perform. `src/Port/wasm/patch_w2c.py`
+  edits wasm2c's output so these go ahead too, each reported once in `swe1r.log`
+  (`indirect call to function N with another type`).
 - Some CPU cost for the translation; the game is from 1999.
+- The 64-bit libraries are 16 KB-aligned (`ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES`), for devices with
+  16 KB pages.
 - `swr_global_sizes` is read back from the wasm object (`gen_owned_globals.py` reads wasm objects
-  as well as ELF ones).
+  as well as ELF ones). Its 1764 sizes are identical to the `armeabi-v7a` build's.
 
 The same path builds a 64-bit Linux port: `cmake -DSWR_PORT_LINUX=ON -DSWR_PORT_WASM=ON
 -DWASI_SDK_PATH=... -DWABT_PATH=...` (needs 64-bit SDL3 and Vulkan instead of the i686 ones).
