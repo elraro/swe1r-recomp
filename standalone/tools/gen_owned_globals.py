@@ -72,9 +72,66 @@ def write_sizes_obj(globals_h, out_c):
     open(out_c, 'w', encoding='ascii').write('\n'.join(lines) + '\n')
 
 
+def wasm_segment(data, wanted):
+    """The bytes of data segment `wanted` in a wasm relocatable object (clang -c --target=wasm32)."""
+    def uleb(o):
+        v = shift = 0
+        while True:
+            b = data[o]
+            o += 1
+            v |= (b & 0x7f) << shift
+            shift += 7
+            if not b & 0x80:
+                return v, o
+
+    segments, names = [], []
+    o = 8
+    while o < len(data):
+        sid = data[o]
+        size, o = uleb(o + 1)
+        body, end = o, o + size
+        if sid == 11:  # data: flags, offset expression (i32.const N; end), bytes
+            count, p = uleb(body)
+            for _ in range(count):
+                flags, p = uleb(p)
+                if flags & 1 == 0:
+                    if flags & 2:
+                        _, p = uleb(p)
+                    p = data.index(0x0b, p) + 1
+                n, p = uleb(p)
+                segments.append(data[p:p + n])
+                p += n
+        elif sid == 0:
+            n, p = uleb(body)
+            if data[p:p + n] == b'linking':
+                p += n
+                _, p = uleb(p)  # version
+                while p < end:
+                    kind, p = uleb(p)
+                    sub, p = uleb(p)
+                    if kind == 5:  # WASM_SEGMENT_INFO
+                        count, q = uleb(p)
+                        for _ in range(count):
+                            ln, q = uleb(q)
+                            names.append(data[q:q + ln].decode('ascii'))
+                            _, q = uleb(q + ln)  # alignment
+                            _, q = uleb(q)  # flags
+                    p += sub
+        o = end
+    for name, seg in zip(names, segments):
+        if name == wanted:
+            return seg
+    return None
+
+
 def elf_section(path, wanted):
     import struct
     data = open(path, 'rb').read()
+    if data[:4] == b'\0asm':
+        seg = wasm_segment(data, wanted)
+        if seg is None:
+            sys.exit('%s: no %s data segment' % (path, wanted))
+        return seg, '<'
     if data[:4] != b'\x7fELF':
         sys.exit('%s: not an ELF object' % path)
     is64 = data[4] == 2

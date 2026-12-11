@@ -329,14 +329,13 @@ static void a3d_fire_events(PortA3dSource* s, uint32_t oldPos, uint32_t newPos) 
     }
 }
 
-static void* a3d_mixer_thread(void* arg) {
-    (void)arg;
-    for (;;) {
-        SDL_Delay(20);
-        if (!g_a3dStream || !g_a3dMutex) continue;
-        int wantBytes = 22050 * 2 * 2 / 10; /* 100ms stereo 16-bit */
+/* Mixes one chunk into the SDL stream when it holds less than wantMs; 0 when it had enough. */
+static int a3d_mix_chunk(int wantMs) {
+    {
+        if (!g_a3dStream || !g_a3dMutex) return 0;
+        int wantBytes = 22050 * 2 * 2 * wantMs / 1000; /* stereo 16-bit */
         int queued = SDL_GetAudioStreamQueued(g_a3dStream);
-        if (queued >= wantBytes) continue;
+        if (queued >= wantBytes) return 0;
         int samples = 1024; /* stereo samples */
         int16_t mixbuf[1024*2];
         memset(mixbuf,0,sizeof(mixbuf));
@@ -399,6 +398,32 @@ static void* a3d_mixer_thread(void* arg) {
         SDL_UnlockMutex(g_a3dMutex);
         SDL_PutAudioStreamData(g_a3dStream, mixbuf, samples * 2 * sizeof(int16_t));
     }
+    return 1;
+}
+
+#ifdef __wasm__
+/* wasm32 runs one thread: the game's frame loop mixes (Port_PumpSDLEvents calls this), and
+ * refills the music stream the game's streaming thread would have refilled
+ * (port_stubs.c, Port_RunWaitingThreads). The frame loop can stall for a while (loading), so
+ * keep more queued than the mixer thread does. */
+void Port_RunWaitingThreads(void);
+void port_a3d_pump(void) {
+    for (int i = 0; i < 8; i++) {
+        if (!a3d_mix_chunk(200)) break;
+        Port_RunWaitingThreads();
+    }
+}
+
+static void a3d_start_mixer(void) {}
+#else
+void port_a3d_pump(void) {}
+
+static void* a3d_mixer_thread(void* arg) {
+    (void)arg;
+    for (;;) {
+        SDL_Delay(20);
+        a3d_mix_chunk(100);
+    }
     return NULL;
 }
 
@@ -410,6 +435,7 @@ static void a3d_start_mixer(void) {
     pthread_create(&t, NULL, a3d_mixer_thread, NULL);
     pthread_detach(t);
 }
+#endif
 
 int a3d_RegisterAll(void) { return 0; }
 void a3d_RegisterCLSID(LPCSTR str1, LPCSTR str2, char* str3) { (void)str1; (void)str2; (void)str3; }

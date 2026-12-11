@@ -114,6 +114,11 @@ static FakeSurface* make_surface(FakeDD* dd, int w, int h, int bpp, uint32_t cap
     if (caps & DDSCAPS_ZBUFFER) s->is_zbuffer = 1;
     size_t sz = (size_t)s->pitch * (size_t)h;
     if (sz < 4) sz = 4;
+#ifdef __wasm__
+    /* wasm memory has no page protection. */
+    s->pixels = (uint8_t*)calloc(1, sz);
+    return s;
+#endif
     /* Guard page immediately after buffer end to catch overruns. */
     size_t pagesz = (size_t)sysconf(_SC_PAGESIZE);
     size_t data_pages = ((sz + pagesz - 1) / pagesz) * pagesz;
@@ -141,6 +146,7 @@ static void* g_bgSnapshot = NULL;
 static int g_bgSnapshotSize = 0;
 static int g_bgSnapshotPitch = 0;
 static int g_lastTriWritten=0, g_lastTriKeyed=0, g_lastTriDrawn=0;
+#ifndef __wasm__
 static SDL_Renderer* s_renderer = NULL;
 static SDL_Texture* s_texture = NULL;
 
@@ -155,6 +161,7 @@ static void ensure_presenter(int w, int h)
         s_texture = SDL_CreateTexture(s_renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, w, h);
     }
 }
+#endif
 
 extern int port_vk_init(SDL_Window* window);
 extern void port_vk_present_565(const void* pixels, int w, int h, int pitch);
@@ -314,6 +321,11 @@ static void present_surface(FakeSurface* s)
         return;
     }
 
+#ifdef __wasm__
+    /* The wasm build presents through Vulkan only. */
+    g_drawCountThisFrame = 0;
+    return;
+#endif
     static SDL_Renderer* r = NULL;
     static SDL_Texture* t = NULL;
     static int tw=0, th=0;

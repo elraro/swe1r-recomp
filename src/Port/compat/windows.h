@@ -115,13 +115,14 @@ typedef ULONG64 *PULONG64;
 typedef LONGLONG *PLONGLONG;
 typedef ULONGLONG *PULONGLONG;
 
-#if defined(__i386__) || defined(__arm__)
-typedef int32_t LONG_PTR;
-typedef uint32_t ULONG_PTR;
-typedef int32_t INT_PTR;
-typedef uint32_t UINT_PTR;
-typedef int32_t SSIZE_T;
-typedef uint32_t SIZE_T;
+#if defined(__i386__) || defined(__arm__) || defined(__wasm32__)
+/* intptr_t is int on i386/arm and long on wasm32: 32 bits either way. */
+typedef intptr_t LONG_PTR;
+typedef uintptr_t ULONG_PTR;
+typedef intptr_t INT_PTR;
+typedef uintptr_t UINT_PTR;
+typedef intptr_t SSIZE_T;
+typedef size_t SIZE_T;
 typedef uint32_t MMRESULT;
 #else
 typedef int64_t LONG_PTR;

@@ -30,35 +30,56 @@ option(SWR_STANDALONE_OWNED_GUARDED "Diagnostic: every owned global ends at a gu
 option(SWR_PORT_LINUX "Build the Linux/SDL3/Vulkan port" OFF)
 option(SWR_USE_SYSTEM_VULKAN_HEADERS "Use system Vulkan headers instead of vendored third_party/vulkan/include" OFF)
 
+option(SWR_PORT_WASM "Build the port for a 64-bit target: the game as wasm32, translated to C by wasm2c (BUILD_ANDROID.md)" OFF)
+
 # The SDL3/Vulkan port serves Linux (SWR_PORT_LINUX) and Android (any NDK build, see android/).
 # Android builds the same port as libmain.so, the library SDL's Java activity loads.
-if(ANDROID)
+#
+# The game keeps pointers in 32-bit slots (retail data, asset files, the hook table), so it is
+# compiled for a 32-bit target only. 32-bit ABIs build it natively. 64-bit ones (arm64-v8a,
+# x86_64, a 64-bit Linux) take SWR_PORT_WASM: the game is built for wasm32 (SWR_GUEST, an inner
+# build with wasi-sdk), wasm2c turns that into C, and the native side (SDL, Vulkan, files) runs
+# it (src/Port/wasm/).
+if(SWR_GUEST)
     set(SWR_PORT ON)
-    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-        message(FATAL_ERROR "swe1r port: the game keeps pointers in 32-bit slots; build the 32-bit ABIs (armeabi-v7a, x86), not ${ANDROID_ABI}")
+elseif(ANDROID)
+    set(SWR_PORT ON)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(SWR_PORT_WASM ON)
     endif()
 elseif(SWR_PORT_LINUX)
     set(SWR_PORT ON)
 else()
     set(SWR_PORT OFF)
+    set(SWR_PORT_WASM OFF)
+endif()
+if(SWR_PORT_WASM AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "SWR_PORT_WASM is for 64-bit targets; 32-bit ones build the game natively")
 endif()
 
 # Compile flags for the port: Linux builds i686 code with -m32; the NDK's 32-bit ABIs are 32-bit
 # already. x87-only float math like the original on x86; ARM has no x87.
 set(SWR_PORT_ARCH_FLAGS -fshort-wchar -fsigned-char)
 set(SWR_PORT_LINK_FLAGS)
-if(SWR_PORT_LINUX AND NOT ANDROID)
+set(SWR_PORT_LINUX_I686 OFF)
+if(SWR_PORT_LINUX AND NOT ANDROID AND NOT SWR_GUEST AND NOT SWR_PORT_WASM)
+    set(SWR_PORT_LINUX_I686 ON)
     list(APPEND SWR_PORT_ARCH_FLAGS -m32)
     list(APPEND SWR_PORT_LINK_FLAGS -m32)
 endif()
 if(ANDROID_ABI STREQUAL "x86")
     # The NDK's x86 target turns SSSE3 on, and clang then refuses -mfpmath=387.
     list(APPEND SWR_PORT_ARCH_FLAGS -march=pentiumpro -mno-sse -mfpmath=387)
-elseif(SWR_PORT_LINUX AND NOT ANDROID)
+elseif(SWR_PORT_LINUX_I686)
     list(APPEND SWR_PORT_ARCH_FLAGS -march=pentiumpro -mfpmath=387)
 endif()
 
-if(ANDROID)
+if(SWR_PORT_WASM)
+    include(cmake/WasmPort.cmake)
+    return()
+endif()
+
+if(SWR_PORT)
     # The smushplay sources are used with the port's patch applied (BUILD_LINUX_PORT.md). Apply it
     # here when the submodule is still pristine, so a fresh clone builds as-is.
     find_package(Git QUIET)
@@ -151,7 +172,7 @@ add_custom_command(OUTPUT ${OWNED_SIZES_C}
             ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/globals.h ${OWNED_SIZES_C}
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/globals.h ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py
     VERBATIM)
-if(ANDROID)
+if(ANDROID OR SWR_GUEST)
     # The target's binaries cannot run here: compile the size table for the target and read it
     # back out of the object file.
     set(OWNED_SIZES_OBJ_C ${OWNED_DIR}/global_sizes_obj.c)
@@ -179,11 +200,11 @@ if(SWR_PORT)
         target_include_directories(swr_global_sizes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vulkan/include)
     endif()
     target_compile_options(swr_global_sizes PRIVATE ${SWR_PORT_ARCH_FLAGS})
-    if(NOT ANDROID)
+    if(NOT ANDROID AND NOT SWR_GUEST)
         target_link_options(swr_global_sizes PRIVATE ${SWR_PORT_LINK_FLAGS})
     endif()
 endif()
-if(ANDROID)
+if(ANDROID OR SWR_GUEST)
     set(SWR_GLOBAL_SIZES_COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py sizes-from-obj
         ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/globals.h $<TARGET_OBJECTS:swr_global_sizes> ${OWNED_DIR}/global_sizes.txt)
 else()
@@ -196,7 +217,7 @@ add_custom_command(OUTPUT ${OWNED_DIR}/globals_owned.h ${OWNED_DIR}/globals_owne
             ${CMAKE_CURRENT_SOURCE_DIR}/standalone/owned_extents.txt
             ${OWNED_DIR}/globals_owned.h ${OWNED_DIR}/globals_owned.c data=${CMAKE_CURRENT_SOURCE_DIR}/src/data
             $<$<BOOL:${SWR_STANDALONE_OWNED_GUARDED}>:guarded>
-    DEPENDS swr_global_sizes $<$<BOOL:${ANDROID}>:$<TARGET_OBJECTS:swr_global_sizes>> ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py
+    DEPENDS swr_global_sizes $<$<OR:$<BOOL:${ANDROID}>,$<BOOL:${SWR_GUEST}>>:$<TARGET_OBJECTS:swr_global_sizes>> ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py
             ${CMAKE_CURRENT_SOURCE_DIR}/standalone/owned_extents.txt ${DATA_SOURCES}
     VERBATIM)
 add_custom_target(generate_owned_globals DEPENDS ${OWNED_DIR}/globals_owned.h ${OWNED_DIR}/globals_owned.c)
@@ -220,6 +241,16 @@ if(SWR_PORT)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Win95/stdComm.c
     )
     file(GLOB PORT_OWN CONFIGURE_DEPENDS src/Port/port_*.c)
+    if(SWR_GUEST)
+        # The wasm32 game: SDL, Vulkan, touch/gamepad input and Android start-up stay native
+        # (cmake/WasmPort.cmake); src/Port/wasm/guest_*.c reach them as wasm imports.
+        list(REMOVE_ITEM PORT_OWN
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_vulkan.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_input.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_android.c)
+        file(GLOB PORT_GUEST CONFIGURE_DEPENDS src/Port/wasm/guest_*.c)
+        list(APPEND PORT_OWN ${PORT_GUEST})
+    endif()
     set(PORT_SMUSH
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/smush/smush_port.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay/smushvideo.cpp
@@ -237,7 +268,11 @@ if(SWR_PORT)
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay/smushchannel.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay/saudchannel.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay/imusechannel.cpp)
-    if(ANDROID)
+    if(SWR_GUEST)
+        set(SWR_PORT_TARGET swe1r_guest)
+        add_executable(${SWR_PORT_TARGET})
+        set_target_properties(${SWR_PORT_TARGET} PROPERTIES SUFFIX ".wasm")
+    elseif(ANDROID)
         # SDL's Java activity loads libSDL3.so, then libmain.so and calls its SDL_main.
         set(SWR_PORT_TARGET main)
         add_library(${SWR_PORT_TARGET} SHARED)
@@ -283,7 +318,32 @@ if(SWR_PORT)
         target_link_options(${SWR_PORT_TARGET} PRIVATE ${SWR_PORT_LINK_FLAGS})
     endif()
 
-    if(ANDROID)
+    if(SWR_GUEST)
+        # SDL's headers declare what the guest calls; the native side implements those imports.
+        target_include_directories(${SWR_PORT_TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL/include)
+        target_compile_options(${SWR_PORT_TARGET} PRIVATE -Wno-ignored-attributes
+            -Wno-error=format-security -Wno-error=incompatible-pointer-types-discards-qualifiers
+            $<$<COMPILE_LANGUAGE:CXX>:-Wno-register -fno-exceptions>)
+        target_compile_definitions(${SWR_PORT_TARGET} PRIVATE _WASI_EMULATED_SIGNAL _WASI_EMULATED_MMAN
+            _WASI_EMULATED_PROCESS_CLOCKS)
+        target_link_options(${SWR_PORT_TARGET} PRIVATE
+            # Native functions (src/Port/wasm/host_*.c) the game calls.
+            "-Wl,--allow-undefined-file=${CMAKE_CURRENT_SOURCE_DIR}/src/Port/wasm/imports.txt"
+            # Retail used a 1 MiB stack; a stack below the data makes an overflow trap.
+            "-Wl,-z,stack-size=8388608" "-Wl,--stack-first"
+            # Guest functions the native side calls back (port_vulkan.c).
+            "-Wl,--export=port_ddraw_tss_address_u" "-Wl,--export=port_ddraw_tss_address_v"
+            "-Wl,--export=malloc" "-Wl,--export=free"
+            -lwasi-emulated-signal -lwasi-emulated-mman -lwasi-emulated-process-clocks)
+        set_property(TARGET ${SWR_PORT_TARGET} APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/wasm/imports.txt)
+        # zlib for smushplay (compressed videos), from the third_party/zlib submodule.
+        set(SWR_ZLIB ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib)
+        add_library(swr_zlib STATIC ${SWR_ZLIB}/adler32.c ${SWR_ZLIB}/crc32.c ${SWR_ZLIB}/inflate.c
+            ${SWR_ZLIB}/inffast.c ${SWR_ZLIB}/inftrees.c ${SWR_ZLIB}/uncompr.c ${SWR_ZLIB}/zutil.c)
+        target_include_directories(swr_zlib PUBLIC ${SWR_ZLIB})
+        target_compile_definitions(swr_zlib PRIVATE Z_HAVE_UNISTD_H)
+        target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals swr_zlib)
+    elseif(ANDROID)
         # SDL3 from the third_party/SDL submodule, as the shared library SDLActivity expects.
         set(SDL_SHARED ON CACHE BOOL "" FORCE)
         set(SDL_STATIC OFF CACHE BOOL "" FORCE)

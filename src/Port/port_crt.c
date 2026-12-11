@@ -104,7 +104,20 @@ FILE* c_fopen(const char* filename, const char* mode) {
     char buf[1024];
     return fopen(port_norm_path(filename, buf, sizeof(buf)), mode);
 }
-wchar_t* c_fgetws(wchar_t* ws, int num, FILE* stream) { return fgetws(ws, num, stream); }
+/* Text-mode fgetws on Windows: reads a line of the file's 8-bit characters, widened. */
+wchar_t* c_fgetws(wchar_t* ws, int num, FILE* stream)
+{
+    int i = 0, c = EOF;
+    if (!ws || num <= 0) return NULL;
+    while (i < num - 1 && (c = fgetc(stream)) != EOF) {
+        if (c == '\r') continue;
+        ws[i++] = (wchar_t)(unsigned char)c;
+        if (c == '\n') break;
+    }
+    if (i == 0 && c == EOF) return NULL;
+    ws[i] = 0;
+    return ws;
+}
 size_t c_fread(void* ptr, size_t size, size_t nmemb, FILE* stream) { return fread(ptr, size, nmemb, stream); }
 int c_fseek(FILE* stream, long int offset, int origin) { return fseek(stream, offset, origin); }
 long c_ftell(FILE* stream) { return ftell(stream); }
@@ -137,9 +150,22 @@ char* c_strtok(char* str, const char* delim) { return strtok(str, delim); }
 char* c__strdup(const char* s) { return strdup(s); }
 unsigned long c_strtoul(const char* nptr, char** endptr, int base) { return strtoul(nptr, endptr, base); }
 
-wchar_t* c_wcscpy(wchar_t* dest, const wchar_t* src) { return wcscpy(dest, src); }
-wchar_t* c_wcsncpy(wchar_t* dest, const wchar_t* src, size_t n) { return wcsncpy(dest, src, n); }
-size_t c_wcslen(const wchar_t* s) { return wcslen(s); }
+/* The game's wchar_t is 16 bits (-fshort-wchar, as on Windows); the C library's wide functions
+ * work on its own 32-bit wchar_t, so these loop over the game's strings themselves. */
+size_t c_wcslen(const wchar_t* s) { size_t n = 0; while (s[n]) n++; return n; }
+wchar_t* c_wcscpy(wchar_t* dest, const wchar_t* src)
+{
+    wchar_t* d = dest;
+    while ((*d++ = *src++) != 0) {}
+    return dest;
+}
+wchar_t* c_wcsncpy(wchar_t* dest, const wchar_t* src, size_t n)
+{
+    size_t i = 0;
+    for (; i < n && src[i]; i++) dest[i] = src[i];
+    for (; i < n; i++) dest[i] = 0;
+    return dest;
+}
 int c__wcsicmp(const wchar_t* s1, const wchar_t* s2)
 {
     while (*s1 && *s2) {
@@ -150,7 +176,7 @@ int c__wcsicmp(const wchar_t* s1, const wchar_t* s2)
 }
 wchar_t* c__wcsdup(const wchar_t* s)
 {
-    size_t n = (wcslen(s) + 1) * sizeof(wchar_t);
+    size_t n = (c_wcslen(s) + 1) * sizeof(wchar_t);
     wchar_t* r = (wchar_t*)malloc(n);
     if (r) memcpy(r, s, n);
     return r;

@@ -82,9 +82,12 @@ static int push_input_message(void)
     return 0;
 }
 
+void port_a3d_pump(void); /* port_a3d.c: mixes here in the single-threaded wasm build */
+
 void Port_PumpSDLEvents(void)
 {
     SDL_Event ev;
+    port_a3d_pump();
     if (push_input_message()) return;
     while (SDL_PollEvent(&ev)) {
         Port_Input_HandleEvent(&ev);

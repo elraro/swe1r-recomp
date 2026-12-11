@@ -11,6 +11,8 @@
 #include "types.h"
 #include "globals.h"
 
+size_t c_wcslen(const wchar_t* s); /* port_crt.c: 16-bit wchar_t */
+
 /* ---- time / debug ---- */
 DWORD timeGetTime(void)
 {
@@ -144,6 +146,35 @@ static void* port_thread_start(void* arg) {
     return NULL;
 }
 
+#ifdef __wasm__
+#include "Swr/swrSound.h"
+/* wasm32 has one thread. The game starts one of its own, swrSound_ThreadRoutine: it waits for
+ * the music stream's play event and refills the stream. Port_RunWaitingThreads does one round of
+ * that loop when the event is set; port_a3d.c calls it after mixing. */
+static int s_soundThread = 0;
+
+void Port_RunWaitingThreads(void)
+{
+    if (!s_soundThread || WaitForSingleObject(ia3dSourceEventHandle2, 0) != WAIT_OBJECT_0)
+        return;
+    EnterCriticalSection((LPCRITICAL_SECTION)&swrSound_criticalSection);
+    swrSound_UpdateStreaming();
+    LeaveCriticalSection((LPCRITICAL_SECTION)&swrSound_criticalSection);
+}
+
+HANDLE CreateThread(LPSECURITY_ATTRIBUTES lpThreadAttributes, SIZE_T dwStackSize, LPTHREAD_START_ROUTINE lpStartAddress, LPVOID lpParameter, DWORD dwCreationFlags, LPDWORD lpThreadId)
+{
+    (void)lpThreadAttributes; (void)dwStackSize; (void)dwCreationFlags; (void)lpParameter;
+    if (lpThreadId) *lpThreadId = 1;
+    if (lpStartAddress == (LPTHREAD_START_ROUTINE)swrSound_ThreadRoutine)
+        s_soundThread = 1;
+    else
+        fprintf(stderr, "[port] CreateThread: no threads in the wasm build; thread %p not started\n", (void*)lpStartAddress);
+    PortThread* t = (PortThread*)calloc(1, sizeof(PortThread));
+    if (t) t->magic = PORT_MAGIC_THREAD;
+    return (HANDLE)t;
+}
+#else
 HANDLE CreateThread(LPSECURITY_ATTRIBUTES lpThreadAttributes, SIZE_T dwStackSize, LPTHREAD_START_ROUTINE lpStartAddress, LPVOID lpParameter, DWORD dwCreationFlags, LPDWORD lpThreadId)
 {
     (void)lpThreadAttributes; (void)dwStackSize; (void)dwCreationFlags;
@@ -161,8 +192,13 @@ HANDLE CreateThread(LPSECURITY_ATTRIBUTES lpThreadAttributes, SIZE_T dwStackSize
     }
     return (HANDLE)t;
 }
+#endif
 
+#ifdef __wasm__
+void ExitThread(DWORD dwExitCode) { (void)dwExitCode; }
+#else
 void ExitThread(DWORD dwExitCode) { (void)dwExitCode; pthread_exit(NULL); }
+#endif
 DWORD ResumeThread(HANDLE hThread) { (void)hThread; return 1; }
 DWORD SuspendThread(HANDLE hThread) { (void)hThread; return 1; }
 BOOL TerminateThread(HANDLE hThread, DWORD dwExitCode) { (void)hThread; (void)dwExitCode; return 1; }
@@ -314,7 +350,7 @@ int WideCharToMultiByte(UINT CodePage, DWORD dwFlags, const wchar_t* lpWideCharS
 {
     (void)CodePage; (void)dwFlags; (void)lpDefaultChar; (void)lpUsedDefaultChar;
     if (!lpWideCharStr) return 0;
-    int n = (cchWideChar < 0) ? ((int)wcslen(lpWideCharStr)+1) : cchWideChar;
+    int n = (cchWideChar < 0) ? ((int)c_wcslen(lpWideCharStr)+1) : cchWideChar;
     if (!lpMultiByteStr || cbMultiByte == 0) return n;
     int out=0; for(int i=0;i<n && out<cbMultiByte;i++){ lpMultiByteStr[out++] = (char)(lpWideCharStr[i] & 0xFF); }
     return out;
