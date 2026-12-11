@@ -147,6 +147,7 @@ static Circle s_ctlPos[C_COUNT];
 static Circle s_stickBase;
 static float s_stickKnobR;
 static int s_layoutW, s_layoutH; /* layout made for this swapchain size */
+static int s_screenW, s_screenH; /* swapchain size, last frame */
 static int s_frame[4];           /* frame rect in swapchain pixels */
 static int s_overlayOn = -1;     /* -1: not decided yet */
 
@@ -288,6 +289,8 @@ static void make_layout(int w, int h)
 void Port_Input_DrawOverlay(int extW, int extH, int fx0, int fy0, int fx1, int fy1)
 {
     s_frame[0] = fx0; s_frame[1] = fy0; s_frame[2] = fx1; s_frame[3] = fy1;
+    /* touches need the screen size even while the overlay is hidden (touch-as-mouse) */
+    s_screenW = extW; s_screenH = extH;
     if (!overlay_enabled()) return;
     if (extW != s_layoutW || extH != s_layoutH) make_layout(extW, extH);
     for (int c = 0; c < C_COUNT; c++) {
@@ -352,9 +355,9 @@ int Port_Input_HandleEvent(const SDL_Event* ev)
         ev->type != SDL_EVENT_FINGER_MOTION && ev->type != SDL_EVENT_FINGER_CANCELED)
         return 0;
     /* finger positions are 0..1 over the window, the same area as the swapchain */
-    float px = ev->tfinger.x * (float)s_layoutW, py = ev->tfinger.y * (float)s_layoutH;
-    if (!s_layoutW) { px = ev->tfinger.x; py = ev->tfinger.y; }
-    int on = overlay_enabled() && s_layoutW;
+    float px = ev->tfinger.x * (float)s_screenW, py = ev->tfinger.y * (float)s_screenH;
+    if (!s_screenW) return 0; /* nothing presented yet */
+    int on = overlay_enabled() && s_layoutW == s_screenW && s_layoutH == s_screenH;
 
     if (ev->type == SDL_EVENT_FINGER_DOWN) {
         int f = finger_slot(ev->tfinger.fingerID, 1);

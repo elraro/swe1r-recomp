@@ -12,26 +12,34 @@ and started by SDL's Java activity. The Gradle project is in `android/`.
   Pixel 7 and later and others built on ARMv9 cores without AArch32. `x86` is for the emulator
   (an image that lists `x86` in `ro.product.cpu.abilist`) and x86 Chromebooks.
 - Vulkan 1.0 is required (Android 7.0, API 24, and later).
-- Game assets are not included. The app reads them from its folder on shared storage:
+- Game assets are not included. Copy `data/` and `SWEP1RCR.EXE` from an installed copy of the
+  PC game into a folder named `SWE1R` at the top of the device's shared storage:
 
   ```
-  /storage/emulated/0/Android/data/org.swe1r.port/files/
-      data/            (from the installed PC game)
-      SWEP1RCR.EXE     (from the installed PC game)
+  /storage/emulated/0/SWE1R/      (/sdcard/SWE1R)
+      data/
+      SWEP1RCR.EXE
   ```
 
-  The folder exists after the first launch, which shows a message with this path when `data/` is
-  missing. Copy the files with a computer over USB, or with adb:
+  Any file manager can do this, as can a computer over USB, or adb:
 
   ```sh
-  adb push data SWEP1RCR.EXE /sdcard/Android/data/org.swe1r.port/files/
+  adb shell mkdir -p /sdcard/SWE1R
+  adb push data SWEP1RCR.EXE /sdcard/SWE1R/
   ```
 
-  On some Android versions adb and file managers cannot write into `Android/data`; copying over
-  USB (MTP) from a computer works there.
+  Reading that folder needs the storage permission. On first start the app opens the
+  "All files access" setting (Android 11 and later) or asks for storage access (Android 6 to 10).
+  Allow it, then start the app again.
 
-  The port's log is `swe1r.log` in the same folder. Saves go to `data/player` and `data/config`,
-  as on PC.
+  The app's own folder, `/storage/emulated/0/Android/data/org.swe1r.port/files/`, is used first if
+  it holds the game, and needs no permission. On Android 11 and later, though, adb and most file
+  managers cannot write there. (Tested on an Android 11 x86 emulator: `adb push` to `/sdcard/SWE1R`
+  works; `adb push` into `Android/data/...` is denied.)
+
+  If the game is in neither place, the app shows a message naming both folders. The port's log is
+  always `swe1r.log` in the app's own folder. Saves go to `data/player` and `data/config` next to
+  the game data, as on PC.
 
 ## Requirements
 
@@ -63,7 +71,9 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 CI (`.github/workflows/android.yml`) builds it on every push and pull request and uploads it as
-the workflow artifact `swe1r-android-<commit>`.
+the workflow artifact `swe1r-android-<commit>`. A push of several commits builds its newest one.
+Each CI run signs with a fresh debug key, so a CI APK does not install over one from another run:
+uninstall first. Uninstalling deletes the app's own folder, but not `/sdcard/SWE1R`.
 
 ## How the build differs from Linux
 
