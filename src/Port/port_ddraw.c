@@ -352,7 +352,6 @@ static void present_surface(FakeSurface* s)
 
 
 /* Texture stubs */
-static HRESULT __stdcall tex_QueryInterface(IDirect3DTexture2* This, GUID* riid, void** ppv) { (void)This; (void)riid; if (ppv) *ppv = This; return 0; }
 static ULONG __stdcall tex_AddRef(IDirect3DTexture2* This) { (void)This; return 1; }
 static ULONG __stdcall tex_Release(IDirect3DTexture2* This) { (void)This; return 0; }
 static HRESULT __stdcall tex_GetHandle(IDirect3DTexture2* This, struct IDirect3DDevice2* lpDirect3DDevice2, D3DTEXTUREHANDLE* lpHandle)
@@ -367,6 +366,20 @@ static FakeSurface* surf_from_texiface(IDirect3DTexture2* t)
     return asTex;
 }
 
+/* IID_IDirect3DTexture is 2CDCD9E0-..., IID_IDirect3DTexture2 93281502-...; anything else
+   (IID_IDirectDrawSurface4, asked for by rdMaterial) gets the surface the texture belongs to. */
+static int is_texture_iid(const GUID* riid)
+{
+    return riid && (riid->Data1 == 0x2CDCD9E0u || riid->Data1 == 0x93281502u);
+}
+static HRESULT __stdcall tex_QueryInterface(IDirect3DTexture2* This, GUID* riid, void** ppv)
+{
+    if (!ppv) return E_POINTER;
+    FakeSurface* s = surf_from_texiface(This);
+    *ppv = (is_texture_iid(riid) || !s || s->magic != FAKE_SURF_MAGIC) ? (void*)This : (void*)s;
+    return 0;
+}
+
 static HRESULT __stdcall tex_Load(IDirect3DTexture2* This, LPDIRECT3DTEXTURE2 lpD3DTex)
 {
     FakeSurface* dst = surf_from_texiface(This);
@@ -379,8 +392,11 @@ static HRESULT __stdcall tex_Load(IDirect3DTexture2* This, LPDIRECT3DTEXTURE2 lp
         for (int y = 0; y < h; y++) {
             memcpy((uint8_t*)dst->pixels + y*dst->pitch, (uint8_t*)src->pixels + y*src->pitch, bytes);
         }
-        dst->has_colorkey = src->has_colorkey;
-        dst->colorkey = src->colorkey;
+        /* the cache texture gets its key from SetColorKey; the system-memory source has none */
+        if (src->has_colorkey) {
+            dst->has_colorkey = 1;
+            dst->colorkey = src->colorkey;
+        }
         dst->vkTexGen = 0; /* force vk reupload */
     }
     return 0;
@@ -605,7 +621,7 @@ static HRESULT __stdcall surf_QueryInterface(IDirectDrawSurface4* This, GUID* ri
 {
     FakeSurface* s = (FakeSurface*)This;
     if (!ppvObject) return E_POINTER;
-    if (riid && riid->Data1 == 0x93281501) { *ppvObject = &s->texIface; return 0; }
+    if (is_texture_iid(riid)) { *ppvObject = &s->texIface; return 0; }
     *ppvObject = This;
     return 0;
 }
