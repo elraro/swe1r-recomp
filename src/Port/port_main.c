@@ -67,8 +67,10 @@ static int in_converted(unsigned a)
 static void load_exe_into_image(const char* path)
 {
     FILE* f = fopen(path, "rb");
-    if (!f)
+    if (!f) {
+        fprintf(stderr, "[port] cannot open %s: continuing with src/data only\n", path);
         return;
+    }
     unsigned char hdr[0x1000];
     if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
         fclose(f);

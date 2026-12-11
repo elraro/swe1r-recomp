@@ -109,11 +109,20 @@ static GuestFd* get_fd(uint32_t fd)
 }
 
 /* A guest path (not NUL-terminated) as a C string; NULL when too long. */
-static const char* guest_path(uint32_t addr, uint32_t len, char* buf, size_t size)
+/* A path relative to dirfd. Paths under the "/" preopen come back absolute, so the
+   *at() calls ignore the preopen's host fd: Android's SELinux policy does not let an app
+   open "/" itself (the preopen's open fails there), only the paths below it it may use. */
+static const char* guest_path(uint32_t dirfd, uint32_t addr, uint32_t len, char* buf, size_t size)
 {
-    if (len >= size) return NULL;
-    memcpy(buf, swrhost_ptr(addr), len);
-    buf[len] = 0;
+    const char* src = (const char*)swrhost_ptr(addr);
+    size_t at = 0;
+    if (dirfd == PREOPEN_FD) {
+        while (len && *src == '/') { src++; len--; }
+        buf[at++] = '/';
+    }
+    if (at + len >= size) return NULL;
+    memcpy(buf + at, src, len);
+    buf[at + len] = 0;
     return buf;
 }
 
@@ -143,7 +152,11 @@ void swrhost_wasi_init(int argc, char** argv)
         s_fds[i].host = i;
     }
     s_fds[PREOPEN_FD].used = 1;
+#ifdef O_PATH
+    s_fds[PREOPEN_FD].host = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+#else
     s_fds[PREOPEN_FD].host = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+#endif
 
     pack_strings(argv, argc, NULL, &s_args, &s_args_size, &s_argc);
     while (environ && environ[envc]) envc++;
@@ -265,7 +278,10 @@ u32 w2c_wasi__snapshot__preview1_fd_fdstat_get(struct w2c_wasi__snapshot__previe
     uint8_t* p;
     (void)w;
     if (!f) return WASI_EBADF;
-    if (fstat(f->host, &st) != 0) return wasi_errno(errno);
+    /* wasi-libc asks this of the preopen before every open; the preopen is "/" whether or
+       not the host could open it (see guest_path) */
+    if (fd == PREOPEN_FD) st.st_mode = S_IFDIR;
+    else if (fstat(f->host, &st) != 0) return wasi_errno(errno);
     p = (uint8_t*)swrhost_ptr(out);
     memset(p, 0, 24);
     p[0] = filetype_of(st.st_mode);
@@ -406,7 +422,7 @@ u32 w2c_wasi__snapshot__preview1_path_open(struct w2c_wasi__snapshot__preview1* 
 {
     GuestFd* d = get_fd(dirfd);
     char buf[1024];
-    const char* p = guest_path(path, path_len, buf, sizeof(buf));
+    const char* p = guest_path(dirfd, path, path_len, buf, sizeof(buf));
     int flags = O_CLOEXEC;
     int host;
     (void)w;
@@ -445,7 +461,7 @@ u32 w2c_wasi__snapshot__preview1_path_filestat_get(struct w2c_wasi__snapshot__pr
 {
     GuestFd* d = get_fd(dirfd);
     char buf[1024];
-    const char* p = guest_path(path, path_len, buf, sizeof(buf));
+    const char* p = guest_path(dirfd, path, path_len, buf, sizeof(buf));
     struct stat st;
     (void)w;
     if (!d) return WASI_EBADF;
@@ -459,7 +475,7 @@ u32 w2c_wasi__snapshot__preview1_path_create_directory(struct w2c_wasi__snapshot
 {
     GuestFd* d = get_fd(dirfd);
     char buf[1024];
-    const char* p = guest_path(path, path_len, buf, sizeof(buf));
+    const char* p = guest_path(dirfd, path, path_len, buf, sizeof(buf));
     (void)w;
     if (!d) return WASI_EBADF;
     if (!p) return WASI_ENAMETOOLONG;
@@ -470,7 +486,7 @@ static u32 unlink_path(u32 dirfd, u32 path, u32 path_len, int flags)
 {
     GuestFd* d = get_fd(dirfd);
     char buf[1024];
-    const char* p = guest_path(path, path_len, buf, sizeof(buf));
+    const char* p = guest_path(dirfd, path, path_len, buf, sizeof(buf));
     if (!d) return WASI_EBADF;
     if (!p) return WASI_ENAMETOOLONG;
     return unlinkat(d->host, p, flags) == 0 ? WASI_ESUCCESS : wasi_errno(errno);
