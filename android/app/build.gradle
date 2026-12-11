@@ -3,11 +3,23 @@ plugins {
 }
 
 // The native side is the repository's CMakeLists.txt, built per ABI as libmain.so, next to
-// libSDL3.so from third_party/SDL. Only 32-bit ABIs: the game keeps pointers in 32-bit slots.
+// libSDL3.so from third_party/SDL. The game keeps pointers in 32-bit slots: the 32-bit ABIs build
+// it natively, the 64-bit ones run it as wasm32 translated to C (cmake/WasmPort.cmake), which
+// needs wasi-sdk and WABT (BUILD_ANDROID.md).
 def repoRoot = file('../..')
 // The code generators need Python 3 with jinja2. CMake finds python3 on PATH; to pick another one,
 // pass -Pswr.python=/path/to/python3 or set SWR_PYTHON.
 def swrPython = project.findProperty('swr.python') ?: System.getenv('SWR_PYTHON')
+// wasi-sdk and WABT for arm64-v8a and x86_64: -Pswr.wasiSdk=... -Pswr.wabt=..., or WASI_SDK_PATH
+// and WABT_PATH. Without them only the 32-bit ABIs are built.
+def wasiSdk = project.findProperty('swr.wasiSdk') ?: System.getenv('WASI_SDK_PATH')
+def wabt = project.findProperty('swr.wabt') ?: System.getenv('WABT_PATH')
+def abis = ['armeabi-v7a', 'x86']
+if (wasiSdk && wabt) {
+    abis += ['arm64-v8a', 'x86_64']
+} else {
+    logger.warn('swe1r: WASI_SDK_PATH/WABT_PATH not set; building the 32-bit ABIs only (no arm64-v8a, x86_64)')
+}
 
 android {
     namespace 'org.swe1r.port'
@@ -22,13 +34,16 @@ android {
         versionName '0.1.0'
 
         ndk {
-            abiFilters 'armeabi-v7a', 'x86'
+            abiFilters(*abis)
         }
         externalNativeBuild {
             cmake {
                 arguments '-DANDROID_STL=c++_static'
                 if (swrPython) {
                     arguments "-DPYTHON_EXECUTABLE=${swrPython}"
+                }
+                if (wasiSdk && wabt) {
+                    arguments "-DWASI_SDK_PATH=${wasiSdk}", "-DWABT_PATH=${wabt}"
                 }
                 targets 'main'
             }
