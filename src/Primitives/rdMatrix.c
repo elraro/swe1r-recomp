@@ -3,6 +3,8 @@
 #include "../General/stdMath.h"
 #include "globals.h"
 
+#include <math.h>
+
 #include <macros.h>
 
 // 0x0042fb10
@@ -1040,9 +1042,13 @@ void rdMatrix_BuildTranslate34(rdMatrix34* out, rdVector3* tV)
 // Retail squares roots with an inline FSQRT and stores the result as float.
 static float rdMatrix_x87Sqrt(float x)
 {
+#if defined(__i386__)
     long double r = x;
     __asm__("fsqrt" : "+t"(r));
     return r;
+#else
+    return sqrtf(x);
+#endif
 }
 
 // 0x00492960

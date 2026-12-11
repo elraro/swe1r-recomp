@@ -11,6 +11,15 @@
 #include "standalone_owned.h"
 #include "Win95/Window.h"
 
+#ifdef __ANDROID__
+#include <SDL3/SDL.h>
+/* Renames main to SDL_main, which SDL's Java activity calls from libmain.so. */
+#include <SDL3/SDL_main.h>
+#include <dirent.h>
+#include <strings.h>
+#include <unistd.h>
+#endif
+
 /* Generated hook table */
 void hook_generated(FILE* hook_log);
 extern FILE* hook_log;
@@ -334,8 +343,78 @@ static void patch_smush_iat(void)
     }
 }
 
+#ifdef __ANDROID__
+/* Holds the directory entry named `name` (any case) in `dir`, written into out. */
+static int port_android_find_entry(const char* dir, const char* name, char* out, size_t out_size)
+{
+    DIR* d = opendir(dir);
+    struct dirent* e;
+    int found = 0;
+    if (!d) return 0;
+    while ((e = readdir(d)) != NULL) {
+        if (strcasecmp(e->d_name, name) == 0) {
+            snprintf(out, out_size, "%s", e->d_name);
+            found = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+/* The game reads its data from the working directory: on Android that is the app's folder on
+ * shared storage, /storage/emulated/0/Android/data/<package>/files, which needs no permission and
+ * which a computer can write over USB or adb. Returns 0 when the game data is not there. */
+static int port_android_setup(void)
+{
+    const char* dir;
+    char entry[256];
+
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    /* The back button arrives as a key (mapped to Escape) instead of closing the activity. */
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+
+    dir = SDL_GetAndroidExternalStoragePath();
+    if (!dir || chdir(dir) != 0) {
+        SDL_Log("swe1r: no external storage directory (%s)", SDL_GetError());
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Episode I Racer",
+                                 "The app's storage folder is not available.", NULL);
+        return 0;
+    }
+
+    /* stderr goes nowhere on Android: keep the port's log next to the data. */
+    if (freopen("swe1r.log", "w", stderr))
+        setvbuf(stderr, NULL, _IONBF, 0);
+    if (freopen("swe1r_stdout.log", "w", stdout))
+        setvbuf(stdout, NULL, _IOLBF, 0);
+    SDL_Log("swe1r: game directory %s (log: swe1r.log)", dir);
+    fprintf(stderr, "[port] android: game directory %s\n", dir);
+
+    if (!port_android_find_entry(".", "data", entry, sizeof(entry))) {
+        char msg[1024];
+        snprintf(msg, sizeof(msg),
+                 "Game data not found.\n\n"
+                 "Copy the \"data\" folder and SWEP1RCR.EXE from an installed copy of "
+                 "Star Wars Episode I: Racer (PC) into:\n\n%s\n\n"
+                 "for example with: adb push data SWEP1RCR.EXE %s/",
+                 dir, dir);
+        fprintf(stderr, "[port] android: %s\n", msg);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Episode I Racer", msg, NULL);
+        return 0;
+    }
+    /* Shared storage matches names without case, so a DATA folder from a CD copy works as is. */
+    if (port_android_find_entry(".", "SWEP1RCR.EXE", entry, sizeof(entry)))
+        setenv("SWR_EXE", entry, 0);
+    return 1;
+}
+#endif
+
 int main(int argc, char** argv)
 {
+#ifdef __ANDROID__
+    if (!port_android_setup())
+        return 1;
+#endif
     standalone_log = stderr;
     hook_log = stderr;
 

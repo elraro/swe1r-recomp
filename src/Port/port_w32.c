@@ -26,6 +26,21 @@ int Port_GetWindowWidth(void) { return s_win_w; }
 int Port_GetWindowHeight(void) { return s_win_h; }
 void Port_SetWindowSize(int w, int h) { s_win_w = w; s_win_h = h; if (s_window) SDL_SetWindowSize(s_window, w, h); }
 
+extern void port_vk_window_changed(int surface_lost);
+extern int port_vk_window_to_frame(float wx, float wy, int frameW, int frameH, float* fx, float* fy);
+
+/* A mouse position in the window (SDL's window coordinates) to the game's frame: the picture is
+ * letterboxed into the window (port_vulkan.c), the game sees its display mode's coordinates. */
+static void window_to_game(float x, float y, int* gx, int* gy)
+{
+    float density = s_window ? SDL_GetWindowPixelDensity(s_window) : 1.0f;
+    float fx, fy;
+    if (density <= 0.0f) density = 1.0f;
+    port_vk_window_to_frame(x * density, y * density, s_win_w, s_win_h, &fx, &fy);
+    *gx = (int)fx;
+    *gy = (int)fy;
+}
+
 static void push_msg(UINT msg, WPARAM wp, LPARAM lp)
 {
     s_pending_msg.hwnd = s_hwnd;
@@ -58,13 +73,18 @@ void Port_PumpSDLEvents(void)
             push_msg(WM_ACTIVATEAPP, 0, 0);
             return;
         case SDL_EVENT_WINDOW_RESIZED:
-            s_win_w = ev.window.data1;
-            s_win_h = ev.window.data2;
-            push_msg(WM_SIZE, 0, (LPARAM)((s_win_h << 16) | (s_win_w & 0xffff)));
-            return;
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            /* The window is only where the picture goes (letterboxed); the game keeps its display
+             * mode's size (s_win_w/s_win_h, set through SetDisplayMode/SetWindowPos). */
+            port_vk_window_changed(0);
+            break;
+        case SDL_EVENT_DID_ENTER_FOREGROUND:
+            /* Android gives the activity a new native window: the Vulkan surface must follow. */
+            port_vk_window_changed(1);
+            break;
         case SDL_EVENT_MOUSE_MOTION: {
-            int x = (int)ev.motion.x;
-            int y = (int)ev.motion.y;
+            int x, y;
+            window_to_game(ev.motion.x, ev.motion.y, &x, &y);
             s_mouse_x = x; s_mouse_y = y;
             s_pending_msg.hwnd = s_hwnd;
             s_pending_msg.message = WM_MOUSEMOVE;
@@ -76,8 +96,8 @@ void Port_PumpSDLEvents(void)
         }
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP: {
-            int x = (int)ev.button.x;
-            int y = (int)ev.button.y;
+            int x, y;
+            window_to_game(ev.button.x, ev.button.y, &x, &y);
             s_mouse_x = x; s_mouse_y = y;
             UINT msg = WM_LBUTTONDOWN;
             WPARAM wp = 0;
@@ -101,7 +121,7 @@ void Port_PumpSDLEvents(void)
             SDL_Keycode sym = ev.key.key;
             if (sym >= SDLK_A && sym <= SDLK_Z) vk = (UINT)('A' + (sym - SDLK_A));
             else if (sym >= SDLK_0 && sym <= SDLK_9) vk = (UINT)('0' + (sym - SDLK_0));
-            else if (sym == SDLK_ESCAPE) vk = VK_ESCAPE;
+            else if (sym == SDLK_ESCAPE || sym == SDLK_AC_BACK) vk = VK_ESCAPE;
             else if (sym == SDLK_RETURN) vk = VK_RETURN;
             else if (sym == SDLK_SPACE) vk = VK_SPACE;
             else if (sym == SDLK_LEFT) vk = VK_LEFT;

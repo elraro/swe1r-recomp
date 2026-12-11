@@ -30,6 +30,11 @@ The game still renders through DirectDraw/Direct3D, reads input through DirectIn
 through A3D, and plays movies through `Smush.dll`, exactly as retail does. A DirectDraw wrapper such as
 DDrawCompat or dgVoodoo in the game folder is recommended on modern Windows.
 
+## Ports
+
+The same sources also build as an SDL3 + Vulkan port for Linux (`BUILD_LINUX_PORT.md`) and
+Android (`BUILD_ANDROID.md`, 32-bit `armeabi-v7a` / `x86`; CI builds the APK on every commit).
+
 ## Build
 
 Requirements: an i686 MinGW toolchain (WinLibs GCC 13.2 i686, or clang via

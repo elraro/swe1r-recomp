@@ -1,6 +1,8 @@
 #include "stdMath.h"
 
 #include "globals.h"
+
+#include <math.h>
 #include "macros.h"
 
 // stdMath_SinTable and stdMath_TanTable each hold one 90-degree quarter wave in
@@ -51,14 +53,22 @@ void stdMath_AddScaledValueAndClamp_i32(int* res_inout, float value, float multi
 // differently (cos(90 deg) comes out -1.6e-16 instead of 6.1e-17).
 static long double stdMath_x87Sin(long double x)
 {
+#if defined(__i386__)
     __asm__("fsin" : "+t"(x));
     return x;
+#else
+    return sinl(x);
+#endif
 }
 
 static long double stdMath_x87Cos(long double x)
 {
+#if defined(__i386__)
     __asm__("fcos" : "+t"(x));
     return x;
+#else
+    return cosl(x);
+#endif
 }
 
 // 0x0042f380

@@ -1,0 +1,72 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The native side is the repository's CMakeLists.txt, built per ABI as libmain.so, next to
+// libSDL3.so from third_party/SDL. Only 32-bit ABIs: the game keeps pointers in 32-bit slots.
+def repoRoot = file('../..')
+// The code generators need Python 3 with jinja2. CMake finds python3 on PATH; to pick another one,
+// pass -Pswr.python=/path/to/python3 or set SWR_PYTHON.
+def swrPython = project.findProperty('swr.python') ?: System.getenv('SWR_PYTHON')
+
+android {
+    namespace 'org.swe1r.port'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'org.swe1r.port'
+        minSdk 24          // Vulkan
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+
+        ndk {
+            abiFilters 'armeabi-v7a', 'x86'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_static'
+                if (swrPython) {
+                    arguments "-DPYTHON_EXECUTABLE=${swrPython}"
+                }
+                targets 'main'
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Optimized native code even in the installable debug-signed build.
+            externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=RelWithDebInfo' } }
+            jniDebuggable true
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    sourceSets {
+        main {
+            // SDL's Java side, from the same SDL tag as the native library.
+            java.srcDirs += ["${repoRoot}/third_party/SDL/android-project/app/src/main/java"]
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "${repoRoot}/CMakeLists.txt"
+            version '3.22.1'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

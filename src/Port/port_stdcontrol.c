@@ -10,6 +10,7 @@ static int dik_from_sdl_scancode(SDL_Scancode sc)
 {
     switch (sc) {
     case SDL_SCANCODE_ESCAPE: return 0x01;
+    case SDL_SCANCODE_AC_BACK: return 0x01; /* Android back button */
     case SDL_SCANCODE_1: return 0x02;
     case SDL_SCANCODE_2: return 0x03;
     case SDL_SCANCODE_3: return 0x04;

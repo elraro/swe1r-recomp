@@ -1,0 +1,88 @@
+# Android port build (SDL3 + Vulkan)
+
+The Android port is the Linux port (`BUILD_LINUX_PORT.md`) built with the NDK: the same
+`src/Port` code (SDL3 window/input/audio, DirectDraw/Direct3D on Vulkan), compiled as `libmain.so`
+and started by SDL's Java activity. The Gradle project is in `android/`.
+
+## What runs where
+
+- **ABIs: `armeabi-v7a` and `x86` only.** The game keeps pointers in 32-bit slots (retail data
+  layout, data relocations, the hook table), so there is no 64-bit build. A phone whose CPU can
+  no longer run 32-bit apps cannot run it. That includes many recent arm64-only phones, such as
+  Pixel 7 and later and others built on ARMv9 cores without AArch32. `x86` is for the emulator
+  (an image that lists `x86` in `ro.product.cpu.abilist`) and x86 Chromebooks.
+- Vulkan 1.0 is required (Android 7.0, API 24, and later).
+- Game assets are not included. The app reads them from its folder on shared storage:
+
+  ```
+  /storage/emulated/0/Android/data/org.swe1r.port/files/
+      data/            (from the installed PC game)
+      SWEP1RCR.EXE     (from the installed PC game)
+  ```
+
+  The folder exists after the first launch, which shows a message with this path when `data/` is
+  missing. Copy the files with a computer over USB, or with adb:
+
+  ```sh
+  adb push data SWEP1RCR.EXE /sdcard/Android/data/org.swe1r.port/files/
+  ```
+
+  On some Android versions adb and file managers cannot write into `Android/data`; copying over
+  USB (MTP) from a computer works there.
+
+  The port's log is `swe1r.log` in the same folder. Saves go to `data/player` and `data/config`,
+  as on PC.
+
+## Requirements
+
+- JDK 17 or later
+- Android SDK with platform `android-35`, NDK `27.2.12479018` and CMake `3.22.1`
+  (`sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35"`)
+- Python 3 with `jinja2` (the code generators run at build time)
+- The submodules: `git submodule update --init` (`third_party/SDL` is SDL 3.4.22,
+  `third_party/smushplay` the video player)
+
+The smushplay patch (`third_party/patches/smushplay-port.patch`) is applied by CMake when the
+submodule is still unpatched.
+
+## Build
+
+```sh
+cd android
+./gradlew assembleDebug
+```
+
+If the `python3` CMake finds has no `jinja2`, name one that does:
+`./gradlew assembleDebug -Pswr.python=/usr/bin/python3` (or `SWR_PYTHON=/usr/bin/python3`).
+
+The APK is `android/app/build/outputs/apk/debug/app-debug.apk`, debug-signed, so it installs
+directly:
+
+```sh
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+CI (`.github/workflows/android.yml`) builds it on every push and pull request and uploads it as
+the workflow artifact `swe1r-android-<commit>`.
+
+## How the build differs from Linux
+
+- CMake's `ANDROID` branch builds `main` (a shared library) instead of `swe1r_port`, and builds SDL3
+  from `third_party/SDL` as `libSDL3.so`.
+- `swr_global_sizes` cannot run on the build machine, so it is compiled for the target instead.
+  `gen_owned_globals.py sizes-obj` writes the size table into its own ELF section, and
+  `sizes-from-obj` reads it back out of the object file. The sizes come out identical for
+  `armeabi-v7a` and `x86`.
+- x87 math (`-march=pentiumpro -mfpmath=387`) is used on `x86` only (with `-mno-sse`, which the
+  NDK's clang needs for it). On ARM, the retail x87 instructions (`fsin`, `fcos`, `fsqrt`, the FPU
+  control word) fall back to libm, so float results can differ from retail in the last bits.
+- `-fsigned-char`: ARM's `char` is unsigned by default; the game assumes x86's signed `char`.
+
+## Runtime notes
+
+- The screen stays in landscape. The game's frame is letterboxed (aspect kept) into the screen,
+  and touches and mouse positions map back to the game's coordinates. A touch acts as the mouse.
+- The back button acts as Escape.
+- Vulkan: the swapchain takes the format and alpha mode the surface offers (Android surfaces often
+  have only RGBA8/INHERIT), leaves rotation to the compositor, and is recreated when the app comes
+  back from the background.

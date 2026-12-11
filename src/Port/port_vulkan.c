@@ -376,10 +376,175 @@ static int create_pipeline_objects(void)
     return pr == VK_SUCCESS && pr2 == VK_SUCCESS && pr3 == VK_SUCCESS && pr4 == VK_SUCCESS && pr5 == VK_SUCCESS && pr6 == VK_SUCCESS;
 }
 
+static SDL_Window* s_window_for_surface = NULL;
+static int s_swapchainDirty = 0;
+static int s_surfaceLost = 0;
+
+/* The swapchain follows the surface: pick a format and alpha mode the surface offers (Android
+ * surfaces often have only RGBA8 and INHERIT), leave rotation to the compositor (IDENTITY), and
+ * size it to the surface. Images start in PRESENT_SRC like a presented frame. */
+static int create_swapchain(SDL_Window* window)
+{
+    VkSurfaceCapabilitiesKHR caps;
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps) != VK_SUCCESS) {
+        fprintf(stderr, "[vk] surface capabilities unavailable\n");
+        return 0;
+    }
+    s_extent = caps.currentExtent;
+    if (s_extent.width == UINT32_MAX) {
+        int pw = 640, ph = 480;
+        if (window) SDL_GetWindowSizeInPixels(window, &pw, &ph);
+        s_extent.width = (uint32_t)pw; s_extent.height = (uint32_t)ph;
+        if (s_extent.width < caps.minImageExtent.width) s_extent.width = caps.minImageExtent.width;
+        if (s_extent.height < caps.minImageExtent.height) s_extent.height = caps.minImageExtent.height;
+        if (caps.maxImageExtent.width && s_extent.width > caps.maxImageExtent.width) s_extent.width = caps.maxImageExtent.width;
+        if (caps.maxImageExtent.height && s_extent.height > caps.maxImageExtent.height) s_extent.height = caps.maxImageExtent.height;
+    }
+    if (s_extent.width == 0 || s_extent.height == 0) {
+        /* minimized: try again later */
+        s_swapchainDirty = 1;
+        return 0;
+    }
+
+    uint32_t fmtCount = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(s_phys, s_surface, &fmtCount, NULL);
+    VkSurfaceFormatKHR* fmts = (VkSurfaceFormatKHR*)malloc(sizeof(VkSurfaceFormatKHR) * (fmtCount ? fmtCount : 1));
+    vkGetPhysicalDeviceSurfaceFormatsKHR(s_phys, s_surface, &fmtCount, fmts);
+    VkSurfaceFormatKHR chosen = { VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
+    int found = 0;
+    static const VkFormat preferred[] = { VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM };
+    for (int p = 0; p < 2 && !found; p++)
+        for (uint32_t i = 0; i < fmtCount; i++)
+            if (fmts[i].format == preferred[p] && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { chosen = fmts[i]; found = 1; break; }
+    if (!found && fmtCount == 1 && fmts[0].format == VK_FORMAT_UNDEFINED) found = 1; /* any format */
+    if (!found && fmtCount) chosen = fmts[0];
+    free(fmts);
+    s_swapFormat = chosen.format;
+
+    VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if (!(caps.supportedCompositeAlpha & alpha)) {
+        static const VkCompositeAlphaFlagBitsKHR order[] = {
+            VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR };
+        for (int i = 0; i < 3; i++) if (caps.supportedCompositeAlpha & order[i]) { alpha = order[i]; break; }
+    }
+    VkSurfaceTransformFlagBitsKHR transform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+        ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
+
+    VkSwapchainKHR old = s_swapchain;
+    VkSwapchainCreateInfoKHR sci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    sci.surface = s_surface; sci.minImageCount = caps.minImageCount + 1; if (caps.maxImageCount && sci.minImageCount > caps.maxImageCount) sci.minImageCount = caps.maxImageCount;
+    sci.imageFormat = chosen.format; sci.imageColorSpace = chosen.colorSpace;
+    sci.imageExtent = s_extent; sci.imageArrayLayers = 1;
+    sci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE; sci.preTransform = transform;
+    sci.compositeAlpha = alpha; sci.presentMode = VK_PRESENT_MODE_FIFO_KHR; sci.clipped = VK_TRUE;
+    sci.oldSwapchain = old;
+    VkSwapchainKHR sc = VK_NULL_HANDLE;
+    VkResult r = vkCreateSwapchainKHR(s_device, &sci, NULL, &sc);
+    if (old) vkDestroySwapchainKHR(s_device, old, NULL);
+    s_swapchain = VK_NULL_HANDLE;
+    free(s_swapImages); s_swapImages = NULL; s_swapImageCount = 0;
+    if (r != VK_SUCCESS) { fprintf(stderr, "[vk] vkCreateSwapchainKHR failed (%d)\n", (int)r); s_swapchainDirty = 1; return 0; }
+    s_swapchain = sc;
+    vkGetSwapchainImagesKHR(s_device, s_swapchain, &s_swapImageCount, NULL);
+    s_swapImages = (VkImage*)malloc(sizeof(VkImage)*s_swapImageCount);
+    vkGetSwapchainImagesKHR(s_device, s_swapchain, &s_swapImageCount, s_swapImages);
+
+    VkCommandBuffer cmd = begin_one_shot();
+    for (uint32_t i=0;i<s_swapImageCount;i++) cmd_barrier(cmd, s_swapImages[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0,0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    end_one_shot_submit(cmd);
+    s_swapchainDirty = 0;
+    fprintf(stderr, "[vk] swapchain %ux%u format=%d alpha=0x%x transform=0x%x (current 0x%x) images=%u\n",
+            s_extent.width, s_extent.height, (int)chosen.format, (unsigned)alpha, (unsigned)transform,
+            (unsigned)caps.currentTransform, s_swapImageCount);
+    return 1;
+}
+
+/* Called when the window changes size or comes back (Android recreates its native window when the
+ * app returns from the background, which invalidates the surface). */
+void port_vk_window_changed(int surface_lost)
+{
+    s_swapchainDirty = 1;
+    if (surface_lost) s_surfaceLost = 1;
+}
+
+/* Brings the swapchain up to date before a frame; 0 when there is nothing to present to yet. */
+static int ensure_swapchain(void)
+{
+    if (!s_swapchainDirty && !s_surfaceLost && s_swapchain) return 1;
+    vkDeviceWaitIdle(s_device);
+    if (s_surfaceLost) {
+        if (s_swapchain) { vkDestroySwapchainKHR(s_device, s_swapchain, NULL); s_swapchain = VK_NULL_HANDLE; }
+        if (s_surface) { vkDestroySurfaceKHR(s_instance, s_surface, NULL); s_surface = VK_NULL_HANDLE; }
+        if (!SDL_Vulkan_CreateSurface(s_window_for_surface, s_instance, NULL, &s_surface)) {
+            fprintf(stderr, "[vk] SDL_Vulkan_CreateSurface (recreate) failed: %s\n", SDL_GetError());
+            return 0;
+        }
+        VkBool32 present = 0;
+        vkGetPhysicalDeviceSurfaceSupportKHR(s_phys, s_queueFamily, s_surface, &present);
+        if (!present) fprintf(stderr, "[vk] warning: new surface not presentable from queue family %u\n", s_queueFamily);
+        s_surfaceLost = 0;
+    }
+    return create_swapchain(s_window_for_surface);
+}
+
+static void handle_present_result(VkResult r)
+{
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) s_swapchainDirty = 1;
+    else if (r == VK_ERROR_SURFACE_LOST_KHR) { s_swapchainDirty = 1; s_surfaceLost = 1; }
+    /* VK_SUBOPTIMAL_KHR: Android reports it while the compositor rotates for us; keep going. */
+}
+
+/* Where a srcW x srcH frame lands in the swapchain: as large as fits, aspect kept, centered. */
+static void letterbox_dst(uint32_t srcW, uint32_t srcH, VkOffset3D* o0, VkOffset3D* o1)
+{
+    uint32_t dw = s_extent.width, dh = s_extent.height;
+    if (srcW && srcH) {
+        if ((uint64_t)dw * srcH > (uint64_t)dh * srcW) dw = (uint32_t)((uint64_t)dh * srcW / srcH);
+        else dh = (uint32_t)((uint64_t)dw * srcH / srcW);
+    }
+    o0->x = (int32_t)((s_extent.width - dw) / 2); o0->y = (int32_t)((s_extent.height - dh) / 2); o0->z = 0;
+    o1->x = o0->x + (int32_t)dw; o1->y = o0->y + (int32_t)dh; o1->z = 1;
+}
+
+/* The same rectangle for input: maps a position in the window (pixels) to the game's frame.
+ * Returns 0 when the point is outside the picture. */
+int port_vk_window_to_frame(float wx, float wy, int frameW, int frameH, float* fx, float* fy)
+{
+    if (!s_vkOk || frameW <= 0 || frameH <= 0 || !s_extent.width || !s_extent.height) {
+        *fx = wx; *fy = wy;
+        return 1;
+    }
+    VkOffset3D o0, o1;
+    letterbox_dst((uint32_t)frameW, (uint32_t)frameH, &o0, &o1);
+    *fx = (wx - (float)o0.x) * (float)frameW / (float)(o1.x - o0.x);
+    *fy = (wy - (float)o0.y) * (float)frameH / (float)(o1.y - o0.y);
+    if (*fx < 0) *fx = 0;
+    if (*fy < 0) *fy = 0;
+    if (*fx > frameW - 1) *fx = (float)(frameW - 1);
+    if (*fy > frameH - 1) *fy = (float)(frameH - 1);
+    return wx >= o0.x && wx < o1.x && wy >= o0.y && wy < o1.y;
+}
+
+/* Black bars around the letterboxed frame. */
+static void clear_swap_image(VkCommandBuffer cmd, VkImage img)
+{
+    VkClearColorValue black = {{0.0f, 0.0f, 0.0f, 1.0f}};
+    VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+    VkImageMemoryBarrier b={VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    b.image=img; b.subresourceRange=range;
+    b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,NULL,0,NULL,1,&b);
+}
+
 int port_vk_init(SDL_Window* window)
 {
     if (!window) return 0;
     if (s_vkOk) return 1;
+    s_window_for_surface = window;
 
     Uint32 extCount = 0;
     const char* const* exts = SDL_Vulkan_GetInstanceExtensions(&extCount);
@@ -415,21 +580,6 @@ int port_vk_init(SDL_Window* window)
     if (vkCreateDevice(s_phys, &dci, NULL, &s_device) != VK_SUCCESS) { fprintf(stderr, "[vk] vkCreateDevice failed\n"); return 0; }
     vkGetDeviceQueue(s_device, s_queueFamily, 0, &s_queue);
 
-    VkSurfaceCapabilitiesKHR caps; vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps);
-    s_extent = caps.currentExtent; if (s_extent.width == UINT32_MAX) { s_extent.width = 640; s_extent.height = 480; }
-
-    VkSwapchainCreateInfoKHR sci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-    sci.surface = s_surface; sci.minImageCount = caps.minImageCount + 1; if (caps.maxImageCount && sci.minImageCount > caps.maxImageCount) sci.minImageCount = caps.maxImageCount;
-    sci.imageFormat = s_swapFormat; sci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    sci.imageExtent = s_extent; sci.imageArrayLayers = 1;
-    sci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE; sci.preTransform = caps.currentTransform;
-    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; sci.presentMode = VK_PRESENT_MODE_FIFO_KHR; sci.clipped = VK_TRUE;
-    if (vkCreateSwapchainKHR(s_device, &sci, NULL, &s_swapchain) != VK_SUCCESS) { fprintf(stderr, "[vk] vkCreateSwapchainKHR failed\n"); return 0; }
-    vkGetSwapchainImagesKHR(s_device, s_swapchain, &s_swapImageCount, NULL);
-    s_swapImages = (VkImage*)malloc(sizeof(VkImage)*s_swapImageCount);
-    vkGetSwapchainImagesKHR(s_device, s_swapchain, &s_swapImageCount, s_swapImages);
-
     VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.queueFamilyIndex = s_queueFamily; pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     vkCreateCommandPool(s_device, &pci, NULL, &s_cmdPool);
@@ -440,9 +590,7 @@ int port_vk_init(SDL_Window* window)
     VkSemaphoreCreateInfo sci2 = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     vkCreateSemaphore(s_device,&sci2,NULL,&s_imgAvail); vkCreateSemaphore(s_device,&sci2,NULL,&s_renderDone);
 
-    VkCommandBuffer cmd = begin_one_shot();
-    for (uint32_t i=0;i<s_swapImageCount;i++) cmd_barrier(cmd, s_swapImages[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0,0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-    end_one_shot_submit(cmd);
+    if (!create_swapchain(window)) return 0;
 
     s_vcap = 4*1024*1024; s_icap = 1024*1024;
     create_buffer(s_vcap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &s_vbuf,&s_vmem,&s_vmap);
@@ -581,13 +729,26 @@ int port_vk_end_frame_present(void)
 
     /* blit RT to swapchain */
     uint32_t imgIndex=0;
-    VkResult acq = vkAcquireNextImageKHR(s_device, s_swapchain, UINT64_MAX, s_imgAvail, VK_NULL_HANDLE, &imgIndex);
-    if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) { vkEndCommandBuffer(s_cmd); s_frameActive=0; return 0; }
+    VkResult acq = ensure_swapchain() ? vkAcquireNextImageKHR(s_device, s_swapchain, UINT64_MAX, s_imgAvail, VK_NULL_HANDLE, &imgIndex)
+                                      : VK_ERROR_OUT_OF_DATE_KHR;
+    if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
+        handle_present_result(acq);
+        /* drop this frame, but submit it so the fence the next frame waits on gets signaled */
+        vkEndCommandBuffer(s_cmd);
+        VkSubmitInfo siDrop={VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        siDrop.commandBufferCount=1; siDrop.pCommandBuffers=&s_cmd;
+        vkQueueSubmit(s_queue,1,&siDrop,s_fence);
+        vkWaitForFences(s_device,1,&s_fence,VK_TRUE,UINT64_MAX);
+        s_frameActive=0;
+        return 0;
+    }
     cmd_barrier(s_cmd, s_rtImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     cmd_barrier(s_cmd, s_swapImages[imgIndex], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    clear_swap_image(s_cmd, s_swapImages[imgIndex]);
     VkImageBlit blit={0};
     blit.srcSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; blit.srcSubresource.layerCount=1; blit.srcOffsets[1].x=s_rtW; blit.srcOffsets[1].y=s_rtH; blit.srcOffsets[1].z=1;
-    blit.dstSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; blit.dstSubresource.layerCount=1; blit.dstOffsets[1].x=(int)s_extent.width; blit.dstOffsets[1].y=(int)s_extent.height; blit.dstOffsets[1].z=1;
+    blit.dstSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; blit.dstSubresource.layerCount=1;
+    letterbox_dst((uint32_t)s_rtW, (uint32_t)s_rtH, &blit.dstOffsets[0], &blit.dstOffsets[1]);
     vkCmdBlitImage(s_cmd, s_rtImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_swapImages[imgIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
     cmd_barrier(s_cmd, s_swapImages[imgIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     cmd_barrier(s_cmd, s_rtImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
@@ -603,7 +764,7 @@ int port_vk_end_frame_present(void)
     VkPresentInfoKHR pi={VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount=1; pi.pWaitSemaphores=&s_renderDone;
     pi.swapchainCount=1; pi.pSwapchains=&s_swapchain; pi.pImageIndices=&imgIndex;
-    vkQueuePresentKHR(s_queue,&pi);
+    handle_present_result(vkQueuePresentKHR(s_queue,&pi));
     s_frameActive = 0;
     return 1;
 }
@@ -636,9 +797,10 @@ void port_vk_present_565(const void* pixels, int w, int h, int pitch)
         for(int x=0;x<w;x++){ uint16_t c=row[x]; out[x*4+0]=(uint8_t)(((c>>11)&0x1F)*255/31); out[x*4+1]=(uint8_t)(((c>>5)&0x3F)*255/63); out[x*4+2]=(uint8_t)((c&0x1F)*255/31); out[x*4+3]=255; }
     }
     uint32_t imgIndex=0;
-    VkResult acq = vkAcquireNextImageKHR(s_device, s_swapchain, UINT64_MAX, VK_NULL_HANDLE, VK_NULL_HANDLE, &imgIndex);
-    if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) return;
     vkWaitForFences(s_device,1,&s_fence,VK_TRUE,UINT64_MAX);
+    if (!ensure_swapchain()) return;
+    VkResult acq = vkAcquireNextImageKHR(s_device, s_swapchain, UINT64_MAX, s_imgAvail, VK_NULL_HANDLE, &imgIndex);
+    if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) { handle_present_result(acq); return; }
     vkResetFences(s_device,1,&s_fence);
     vkResetCommandBuffer(s_cmd,0);
     VkCommandBufferBeginInfo bi={VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; bi.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT; vkBeginCommandBuffer(s_cmd,&bi);
@@ -646,14 +808,19 @@ void port_vk_present_565(const void* pixels, int w, int h, int pitch)
     vkCmdCopyBufferToImage(s_cmd,sb,si,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
     cmd_barrier(s_cmd,si,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
     cmd_barrier(s_cmd,s_swapImages[imgIndex],VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,0,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
-    VkImageBlit blit={0}; blit.srcSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; blit.srcSubresource.layerCount=1; blit.srcOffsets[1].x=w; blit.srcOffsets[1].y=h; blit.srcOffsets[1].z=1; blit.dstSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; blit.dstSubresource.layerCount=1; blit.dstOffsets[1].x=(int)s_extent.width; blit.dstOffsets[1].y=(int)s_extent.height; blit.dstOffsets[1].z=1;
+    clear_swap_image(s_cmd, s_swapImages[imgIndex]);
+    VkImageBlit blit={0}; blit.srcSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; blit.srcSubresource.layerCount=1; blit.srcOffsets[1].x=w; blit.srcOffsets[1].y=h; blit.srcOffsets[1].z=1; blit.dstSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; blit.dstSubresource.layerCount=1;
+    letterbox_dst((uint32_t)w, (uint32_t)h, &blit.dstOffsets[0], &blit.dstOffsets[1]);
     vkCmdBlitImage(s_cmd,si,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,s_swapImages[imgIndex],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_LINEAR);
     cmd_barrier(s_cmd,s_swapImages[imgIndex],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_ACCESS_TRANSFER_WRITE_BIT,0,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     cmd_barrier(s_cmd,si,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
     vkEndCommandBuffer(s_cmd);
-    VkSubmitInfo siSub={VK_STRUCTURE_TYPE_SUBMIT_INFO}; siSub.commandBufferCount=1; siSub.pCommandBuffers=&s_cmd; vkQueueSubmit(s_queue,1,&siSub,s_fence);
+    VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo siSub={VK_STRUCTURE_TYPE_SUBMIT_INFO}; siSub.commandBufferCount=1; siSub.pCommandBuffers=&s_cmd;
+    siSub.waitSemaphoreCount=1; siSub.pWaitSemaphores=&s_imgAvail; siSub.pWaitDstStageMask=&waitStage;
+    vkQueueSubmit(s_queue,1,&siSub,s_fence);
     vkWaitForFences(s_device,1,&s_fence,VK_TRUE,UINT64_MAX);
-    VkPresentInfoKHR pi={VK_STRUCTURE_TYPE_PRESENT_INFO_KHR}; pi.swapchainCount=1; pi.pSwapchains=&s_swapchain; pi.pImageIndices=&imgIndex; vkQueuePresentKHR(s_queue,&pi);
+    VkPresentInfoKHR pi={VK_STRUCTURE_TYPE_PRESENT_INFO_KHR}; pi.swapchainCount=1; pi.pSwapchains=&s_swapchain; pi.pImageIndices=&imgIndex; handle_present_result(vkQueuePresentKHR(s_queue,&pi));
 }
 
 void port_vk_shutdown(void)

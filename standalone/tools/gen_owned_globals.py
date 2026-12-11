@@ -3,6 +3,11 @@
 #
 # Step 1 (sizes): python gen_owned_globals.py sizes <globals.h> <out.c>
 #   writes a program that prints "name address sizeof" for every global in globals.h.
+#   Cross builds (Android) cannot run that program on the build machine:
+#   python gen_owned_globals.py sizes-obj <globals.h> <out.c> writes only the table, in a section of
+#   its own, to compile for the target; then
+#   python gen_owned_globals.py sizes-from-obj <globals.h> <object> <sizes.txt> reads the table back
+#   out of the compiled object, which gives the same lines the program would print.
 # Step 2 (owned): python gen_owned_globals.py owned <globals.h> <sizes.txt> <owned_extents.txt> <out.h> <out.c>
 #   writes globals_owned.h (redirects the names to their storage) and globals_owned.c (the storage
 #   and the table the loader fills it from).
@@ -55,6 +60,62 @@ def write_sizes(globals_h, out_c):
     lines.append('    return 0;')
     lines.append('}')
     open(out_c, 'w', encoding='ascii').write('\n'.join(lines) + '\n')
+
+
+def write_sizes_obj(globals_h, out_c):
+    g = read_globals(globals_h)
+    lines = ['#include "globals.h"', '',
+             '__attribute__((used, section(".swr_sizes"))) const unsigned swr_global_size_table[][2] = {']
+    for name, ptr_type, addr in g:
+        lines.append('    {0x%08x, %s},' % (addr, '0' if unsized(ptr_type) else 'sizeof(%s)' % name))
+    lines.append('};')
+    open(out_c, 'w', encoding='ascii').write('\n'.join(lines) + '\n')
+
+
+def elf_section(path, wanted):
+    import struct
+    data = open(path, 'rb').read()
+    if data[:4] != b'\x7fELF':
+        sys.exit('%s: not an ELF object' % path)
+    is64 = data[4] == 2
+    end = '<' if data[5] == 1 else '>'
+    if is64:
+        shoff, = struct.unpack_from(end + 'Q', data, 0x28)
+        shentsize, shnum, shstrndx = struct.unpack_from(end + 'HHH', data, 0x3a)
+    else:
+        shoff, = struct.unpack_from(end + 'I', data, 0x20)
+        shentsize, shnum, shstrndx = struct.unpack_from(end + 'HHH', data, 0x2e)
+
+    def header(i):
+        o = shoff + i * shentsize
+        if is64:
+            name, _, _, _, off, size = struct.unpack_from(end + 'IIQQQQ', data, o)
+        else:
+            name, _, _, _, off, size = struct.unpack_from(end + 'IIIIII', data, o)
+        return name, off, size
+
+    _, stroff, _ = header(shstrndx)
+    for i in range(shnum):
+        name, off, size = header(i)
+        sname = data[stroff + name:data.index(b'\0', stroff + name)].decode('ascii')
+        if sname == wanted:
+            return data[off:off + size], end
+    sys.exit('%s: no %s section' % (path, wanted))
+
+
+def write_sizes_from_obj(globals_h, obj, out_txt):
+    import struct
+    g = read_globals(globals_h)
+    raw, end = elf_section(obj, '.swr_sizes')
+    if len(raw) != 8 * len(g):
+        sys.exit('%s: .swr_sizes holds %d bytes, expected %d' % (obj, len(raw), 8 * len(g)))
+    out = []
+    for i, (name, ptr_type, addr) in enumerate(g):
+        a, size = struct.unpack_from(end + 'II', raw, 8 * i)
+        if a != addr:
+            sys.exit('%s: entry %d is 0x%08x, expected 0x%08x (%s)' % (obj, i, a, addr, name))
+        out.append('%s %08x %u' % (name, a, size))
+    open(out_txt, 'w', encoding='ascii').write('\n'.join(out) + '\n')
 
 
 def storage_groups(g, sizes):
@@ -186,6 +247,10 @@ def write_owned(globals_h, sizes_txt, extents_txt, out_h, out_c, guarded=False, 
 if __name__ == '__main__':
     if sys.argv[1] == 'sizes':
         write_sizes(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == 'sizes-obj':
+        write_sizes_obj(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == 'sizes-from-obj':
+        write_sizes_from_obj(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
         args = sys.argv[7:]
         data_dir = next((a[len('data='):] for a in args if a.startswith('data=')), None)

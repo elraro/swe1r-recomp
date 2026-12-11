@@ -30,6 +30,56 @@ option(SWR_STANDALONE_OWNED_GUARDED "Diagnostic: every owned global ends at a gu
 option(SWR_PORT_LINUX "Build the Linux/SDL3/Vulkan port" OFF)
 option(SWR_USE_SYSTEM_VULKAN_HEADERS "Use system Vulkan headers instead of vendored third_party/vulkan/include" OFF)
 
+# The SDL3/Vulkan port serves Linux (SWR_PORT_LINUX) and Android (any NDK build, see android/).
+# Android builds the same port as libmain.so, the library SDL's Java activity loads.
+if(ANDROID)
+    set(SWR_PORT ON)
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+        message(FATAL_ERROR "swe1r port: the game keeps pointers in 32-bit slots; build the 32-bit ABIs (armeabi-v7a, x86), not ${ANDROID_ABI}")
+    endif()
+elseif(SWR_PORT_LINUX)
+    set(SWR_PORT ON)
+else()
+    set(SWR_PORT OFF)
+endif()
+
+# Compile flags for the port: Linux builds i686 code with -m32; the NDK's 32-bit ABIs are 32-bit
+# already. x87-only float math like the original on x86; ARM has no x87.
+set(SWR_PORT_ARCH_FLAGS -fshort-wchar -fsigned-char)
+set(SWR_PORT_LINK_FLAGS)
+if(SWR_PORT_LINUX AND NOT ANDROID)
+    list(APPEND SWR_PORT_ARCH_FLAGS -m32)
+    list(APPEND SWR_PORT_LINK_FLAGS -m32)
+endif()
+if(ANDROID_ABI STREQUAL "x86")
+    # The NDK's x86 target turns SSSE3 on, and clang then refuses -mfpmath=387.
+    list(APPEND SWR_PORT_ARCH_FLAGS -march=pentiumpro -mno-sse -mfpmath=387)
+elseif(SWR_PORT_LINUX AND NOT ANDROID)
+    list(APPEND SWR_PORT_ARCH_FLAGS -march=pentiumpro -mfpmath=387)
+endif()
+
+if(ANDROID)
+    # The smushplay sources are used with the port's patch applied (BUILD_LINUX_PORT.md). Apply it
+    # here when the submodule is still pristine, so a fresh clone builds as-is.
+    find_package(Git QUIET)
+    if(GIT_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay/smushvideo.cpp)
+        execute_process(
+            COMMAND ${GIT_EXECUTABLE} apply --reverse --check ${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/smushplay-port.patch
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay
+            RESULT_VARIABLE SWR_SMUSH_PATCHED OUTPUT_QUIET ERROR_QUIET)
+        if(NOT SWR_SMUSH_PATCHED EQUAL 0)
+            execute_process(
+                COMMAND ${GIT_EXECUTABLE} apply ${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/smushplay-port.patch
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay
+                RESULT_VARIABLE SWR_SMUSH_APPLY)
+            if(NOT SWR_SMUSH_APPLY EQUAL 0)
+                message(FATAL_ERROR "could not apply third_party/patches/smushplay-port.patch to third_party/smushplay")
+            endif()
+            message(STATUS "SWR: applied smushplay-port.patch")
+        endif()
+    endif()
+endif()
+
 # globals.h/globals.c from data_symbols.syms
 add_custom_command(
     OUTPUT
@@ -44,7 +94,7 @@ add_custom_target(generate_global_h ALL DEPENDS global_touch.stamp)
 
 add_library(swe1r_globals INTERFACE)
 target_include_directories(swe1r_globals INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-if(NOT SWR_PORT_LINUX)
+if(NOT SWR_PORT)
     target_compile_definitions(swe1r_globals INTERFACE INCLUDE_DX_HEADERS=1)
 endif()
 
@@ -101,11 +151,24 @@ add_custom_command(OUTPUT ${OWNED_SIZES_C}
             ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/globals.h ${OWNED_SIZES_C}
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/globals.h ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py
     VERBATIM)
-add_executable(swr_global_sizes ${OWNED_SIZES_C})
+if(ANDROID)
+    # The target's binaries cannot run here: compile the size table for the target and read it
+    # back out of the object file.
+    set(OWNED_SIZES_OBJ_C ${OWNED_DIR}/global_sizes_obj.c)
+    add_custom_command(OUTPUT ${OWNED_SIZES_OBJ_C}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${OWNED_DIR}
+        COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py sizes-obj
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/globals.h ${OWNED_SIZES_OBJ_C}
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/globals.h ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py
+        VERBATIM)
+    add_library(swr_global_sizes OBJECT ${OWNED_SIZES_OBJ_C})
+else()
+    add_executable(swr_global_sizes ${OWNED_SIZES_C})
+endif()
 add_dependencies(swr_global_sizes generate_global_h)
 target_link_libraries(swr_global_sizes PRIVATE swe1r_globals)
 target_include_directories(swr_global_sizes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/generated)
-if(SWR_PORT_LINUX)
+if(SWR_PORT)
     target_include_directories(swr_global_sizes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/compat)
     if(SWR_USE_SYSTEM_VULKAN_HEADERS)
         find_package(Vulkan QUIET)
@@ -115,25 +178,38 @@ if(SWR_PORT_LINUX)
     else()
         target_include_directories(swr_global_sizes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vulkan/include)
     endif()
-    target_compile_options(swr_global_sizes PRIVATE -m32 -fshort-wchar -march=pentiumpro -mfpmath=387)
-    target_link_options(swr_global_sizes PRIVATE -m32)
+    target_compile_options(swr_global_sizes PRIVATE ${SWR_PORT_ARCH_FLAGS})
+    if(NOT ANDROID)
+        target_link_options(swr_global_sizes PRIVATE ${SWR_PORT_LINK_FLAGS})
+    endif()
+endif()
+if(ANDROID)
+    set(SWR_GLOBAL_SIZES_COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py sizes-from-obj
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/globals.h $<TARGET_OBJECTS:swr_global_sizes> ${OWNED_DIR}/global_sizes.txt)
+else()
+    set(SWR_GLOBAL_SIZES_COMMAND swr_global_sizes > ${OWNED_DIR}/global_sizes.txt)
 endif()
 add_custom_command(OUTPUT ${OWNED_DIR}/globals_owned.h ${OWNED_DIR}/globals_owned.c
-    COMMAND swr_global_sizes > ${OWNED_DIR}/global_sizes.txt
+    COMMAND ${SWR_GLOBAL_SIZES_COMMAND}
     COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py owned
             ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/globals.h ${OWNED_DIR}/global_sizes.txt
             ${CMAKE_CURRENT_SOURCE_DIR}/standalone/owned_extents.txt
             ${OWNED_DIR}/globals_owned.h ${OWNED_DIR}/globals_owned.c data=${CMAKE_CURRENT_SOURCE_DIR}/src/data
             $<$<BOOL:${SWR_STANDALONE_OWNED_GUARDED}>:guarded>
-    DEPENDS swr_global_sizes ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py
+    DEPENDS swr_global_sizes $<$<BOOL:${ANDROID}>:$<TARGET_OBJECTS:swr_global_sizes>> ${CMAKE_CURRENT_SOURCE_DIR}/standalone/tools/gen_owned_globals.py
             ${CMAKE_CURRENT_SOURCE_DIR}/standalone/owned_extents.txt ${DATA_SOURCES}
     VERBATIM)
 add_custom_target(generate_owned_globals DEPENDS ${OWNED_DIR}/globals_owned.h ${OWNED_DIR}/globals_owned.c)
 # Keeps each canary right after its block (see gen_owned_globals.py).
-set_source_files_properties(${OWNED_DIR}/globals_owned.c PROPERTIES COMPILE_OPTIONS "-fno-toplevel-reorder;-fno-common")
+# clang has no -fno-toplevel-reorder; it emits a file's globals in order anyway.
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties(${OWNED_DIR}/globals_owned.c PROPERTIES COMPILE_OPTIONS "-fno-toplevel-reorder;-fno-common")
+else()
+    set_source_files_properties(${OWNED_DIR}/globals_owned.c PROPERTIES COMPILE_OPTIONS "-fno-common")
+endif()
 
-if(SWR_PORT_LINUX)
-    # POSIX/Linux port: SDL3 window/input + fake DDraw/D3D backed by Vulkan.
+if(SWR_PORT)
+    # POSIX port (Linux, Android): SDL3 window/input + fake DDraw/D3D backed by Vulkan.
     set(PORT_SOURCES ${SOURCES})
     list(REMOVE_ITEM PORT_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c
@@ -161,7 +237,15 @@ if(SWR_PORT_LINUX)
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay/smushchannel.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay/saudchannel.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay/imusechannel.cpp)
-    add_executable(swe1r_port
+    if(ANDROID)
+        # SDL's Java activity loads libSDL3.so, then libmain.so and calls its SDL_main.
+        set(SWR_PORT_TARGET main)
+        add_library(${SWR_PORT_TARGET} SHARED)
+    else()
+        set(SWR_PORT_TARGET swe1r_port)
+        add_executable(${SWR_PORT_TARGET})
+    endif()
+    target_sources(${SWR_PORT_TARGET} PRIVATE
         ${PORT_SOURCES}
         ${PORT_OWN}
         ${PORT_SMUSH}
@@ -169,8 +253,8 @@ if(SWR_PORT_LINUX)
         ${DATA_SOURCES}
         ${OWNED_DIR}/globals_owned.c
         ${CMAKE_CURRENT_SOURCE_DIR}/src/generated/hook_generated.c)
-    add_dependencies(swe1r_port generate_global_h generate_hooks generate_owned_globals)
-    target_include_directories(swe1r_port PRIVATE
+    add_dependencies(${SWR_PORT_TARGET} generate_global_h generate_hooks generate_owned_globals)
+    target_include_directories(${SWR_PORT_TARGET} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/generated
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/compat
@@ -181,33 +265,55 @@ if(SWR_PORT_LINUX)
     if(SWR_USE_SYSTEM_VULKAN_HEADERS)
         find_package(Vulkan QUIET)
         if(Vulkan_FOUND AND Vulkan_INCLUDE_DIRS)
-            target_include_directories(swe1r_port PRIVATE ${Vulkan_INCLUDE_DIRS})
+            target_include_directories(${SWR_PORT_TARGET} PRIVATE ${Vulkan_INCLUDE_DIRS})
             message(STATUS "SWR: using system Vulkan headers: ${Vulkan_INCLUDE_DIRS}")
         else()
             message(STATUS "SWR: SWR_USE_SYSTEM_VULKAN_HEADERS=ON but Vulkan package not found; relying on system include paths")
         endif()
     else()
-        target_include_directories(swe1r_port PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vulkan/include)
+        target_include_directories(${SWR_PORT_TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vulkan/include)
     endif()
-    target_compile_definitions(swe1r_port PRIVATE
+    target_compile_definitions(${SWR_PORT_TARGET} PRIVATE
         GLFW_INCLUDE_NONE=1 SWR_STANDALONE=1 SWR_DATA_RELOC=1 SWR_GLOBALS_OWNED=1
         _GNU_SOURCE)
-    target_compile_options(swe1r_port PRIVATE
-        -m32 -g -fshort-wchar -march=pentiumpro -mfpmath=387
+    target_compile_options(${SWR_PORT_TARGET} PRIVATE
+        -g ${SWR_PORT_ARCH_FLAGS}
         -Wno-multichar -Werror=incompatible-pointer-types -Werror=implicit-function-declaration)
-    target_link_options(swe1r_port PRIVATE -m32)
+    if(SWR_PORT_LINK_FLAGS)
+        target_link_options(${SWR_PORT_TARGET} PRIVATE ${SWR_PORT_LINK_FLAGS})
+    endif()
 
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
-    if(SWR_USE_SYSTEM_VULKAN_HEADERS)
-        find_package(Vulkan QUIET)
-        if(Vulkan_FOUND)
-            target_link_libraries(swe1r_port PRIVATE swe1r_globals PkgConfig::SDL3 Vulkan::Vulkan m dl pthread z)
-        else()
-            target_link_libraries(swe1r_port PRIVATE swe1r_globals PkgConfig::SDL3 vulkan m dl pthread z)
-        endif()
+    if(ANDROID)
+        # SDL3 from the third_party/SDL submodule, as the shared library SDLActivity expects.
+        set(SDL_SHARED ON CACHE BOOL "" FORCE)
+        set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL ${CMAKE_CURRENT_BINARY_DIR}/SDL EXCLUDE_FROM_ALL)
+        # Retail's calling-convention attributes mean nothing off x86; keep clang quiet about them.
+        # NDK clang makes these errors by default; retail code passes const GUIDs and translated
+        # format strings as GCC builds do.
+        target_compile_options(${SWR_PORT_TARGET} PRIVATE -Wno-ignored-attributes
+            -Wno-error=format-security -Wno-error=incompatible-pointer-types-discards-qualifiers
+            $<$<COMPILE_LANGUAGE:CXX>:-Wno-register>)
+        # Vulkan, the Android log and zlib come with the platform; pthread lives in bionic's libc.
+        target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals SDL3::SDL3-shared vulkan android log z m dl)
+        target_link_options(${SWR_PORT_TARGET} PRIVATE "-Wl,--no-undefined")
     else()
-        target_link_libraries(swe1r_port PRIVATE swe1r_globals PkgConfig::SDL3 vulkan m dl pthread z)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
+        if(SWR_USE_SYSTEM_VULKAN_HEADERS)
+            find_package(Vulkan QUIET)
+            if(Vulkan_FOUND)
+                target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals PkgConfig::SDL3 Vulkan::Vulkan m dl pthread z)
+            else()
+                target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals PkgConfig::SDL3 vulkan m dl pthread z)
+            endif()
+        else()
+            target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals PkgConfig::SDL3 vulkan m dl pthread z)
+        endif()
     endif()
 else()
     file(GLOB STANDALONE_OWN standalone/*.c)

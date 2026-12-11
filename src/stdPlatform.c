@@ -24,7 +24,12 @@ unsigned int stdPlatform_Initialize(HostServices* hs)
     unsigned short cw;
 
     stdPlatform_hostServices_ptr = hs;
+#if defined(__i386__)
     __asm__ volatile("fnstcw %0" : "=m"(cw));
+#else
+    // No x87 off x86: report the control word retail starts with (64-bit precision, round to nearest).
+    cw = 0x027f;
+#endif
     stdPlatfom_FPU1 = cw;
     *(unsigned short*)&stdPlatfom_FPU3 = (cw & 0xff) | STD_FPU_CW_ROUND_UP;
     stdPlatfom_FPU2 = (cw & 0xff) | STD_FPU_CW_ROUND_DOWN;
