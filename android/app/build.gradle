@@ -38,7 +38,8 @@ android {
         }
         externalNativeBuild {
             cmake {
-                arguments '-DANDROID_STL=c++_static'
+                // 16 KB-aligned arm64-v8a/x86_64 libraries, for devices with 16 KB pages.
+                arguments '-DANDROID_STL=c++_static', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
                 if (swrPython) {
                     arguments "-DPYTHON_EXECUTABLE=${swrPython}"
                 }
