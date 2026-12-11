@@ -149,6 +149,8 @@ endif()
 
 # hook_generated.c: the table that ties every body to its retail address
 file(GLOB_RECURSE HOOK_HEADER_FILES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/src" "src/*.h")
+# The 64-bit port's native side (cmake/WasmPort.cmake) is not game code.
+list(FILTER HOOK_HEADER_FILES EXCLUDE REGEX "^Port/wasm/")
 add_custom_command(
     OUTPUT
         ${CMAKE_CURRENT_BINARY_DIR}/generated_hooks.stamp

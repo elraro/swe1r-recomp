@@ -1,0 +1,2 @@
+wasm2c runtime from WABT 1.0.42 (https://github.com/WebAssembly/wabt, wasm2c/), Apache-2.0 (LICENSE).
+Matches the wasm2c that generates the game's C (cmake/WasmPort.cmake); update both together.
