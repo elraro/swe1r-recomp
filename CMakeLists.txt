@@ -219,7 +219,7 @@ if(SWR_PORT)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/wuRegistry.c
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Win95/stdComm.c
     )
-    file(GLOB PORT_OWN src/Port/port_*.c)
+    file(GLOB PORT_OWN CONFIGURE_DEPENDS src/Port/port_*.c)
     set(PORT_SMUSH
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/smush/smush_port.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay/smushvideo.cpp

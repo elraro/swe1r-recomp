@@ -386,8 +386,12 @@ static int s_surfaceLost = 0;
 static int create_swapchain(SDL_Window* window)
 {
     VkSurfaceCapabilitiesKHR caps;
-    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps) != VK_SUCCESS) {
-        fprintf(stderr, "[vk] surface capabilities unavailable\n");
+    static int s_failLogs = 0;
+    VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps);
+    if (cr != VK_SUCCESS) {
+        if (s_failLogs++ < 8) fprintf(stderr, "[vk] surface capabilities unavailable (%d)\n", (int)cr);
+        s_swapchainDirty = 1;
+        if (cr == VK_ERROR_SURFACE_LOST_KHR) s_surfaceLost = 1;
         return 0;
     }
     s_extent = caps.currentExtent;
@@ -444,7 +448,14 @@ static int create_swapchain(SDL_Window* window)
     if (old) vkDestroySwapchainKHR(s_device, old, NULL);
     s_swapchain = VK_NULL_HANDLE;
     free(s_swapImages); s_swapImages = NULL; s_swapImageCount = 0;
-    if (r != VK_SUCCESS) { fprintf(stderr, "[vk] vkCreateSwapchainKHR failed (%d)\n", (int)r); s_swapchainDirty = 1; return 0; }
+    if (r != VK_SUCCESS) {
+        if (s_failLogs++ < 8) fprintf(stderr, "[vk] vkCreateSwapchainKHR failed (%d)\n", (int)r);
+        s_swapchainDirty = 1;
+        /* the surface belongs to a native window Android has replaced: make a new one */
+        if (r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) s_surfaceLost = 1;
+        return 0;
+    }
+    s_failLogs = 0;
     s_swapchain = sc;
     vkGetSwapchainImagesKHR(s_device, s_swapchain, &s_swapImageCount, NULL);
     s_swapImages = (VkImage*)malloc(sizeof(VkImage)*s_swapImageCount);
@@ -538,6 +549,100 @@ static void clear_swap_image(VkCommandBuffer cmd, VkImage img)
     b.image=img; b.subresourceRange=range;
     b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,NULL,0,NULL,1,&b);
+}
+
+/* ---- overlay sprites (touch controls, src/Port/port_input.c) ----
+ * Opaque RGBA images blitted onto the swapchain image after the game's frame, mostly into the
+ * letterbox bars. Each slot is one image kept in TRANSFER_SRC layout. */
+#define PORT_VK_OVERLAY_SLOTS 32
+#define PORT_VK_OVERLAY_DRAWS 64
+typedef struct { VkImage img; VkDeviceMemory mem; int w, h; } OvSprite;
+typedef struct { int slot, x, y; } OvDraw;
+static OvSprite s_ov[PORT_VK_OVERLAY_SLOTS];
+static OvDraw s_ovDraws[PORT_VK_OVERLAY_DRAWS];
+static int s_ovDrawCount = 0;
+
+/* port_input.c: lays out and queues the overlay for this frame (frame rect in swapchain pixels). */
+extern void Port_Input_DrawOverlay(int extW, int extH, int fx0, int fy0, int fx1, int fy1);
+
+static void overlay_destroy_slot(int slot)
+{
+    OvSprite* o = &s_ov[slot];
+    if (o->img) vkDestroyImage(s_device, o->img, NULL);
+    if (o->mem) vkFreeMemory(s_device, o->mem, NULL);
+    memset(o, 0, sizeof(*o));
+}
+
+int port_vk_overlay_upload(int slot, const void* rgba, int w, int h)
+{
+    if (!s_vkOk || slot < 0 || slot >= PORT_VK_OVERLAY_SLOTS || w <= 0 || h <= 0) return 0;
+    vkDeviceWaitIdle(s_device);
+    overlay_destroy_slot(slot);
+    OvSprite* o = &s_ov[slot];
+    VkBuffer sb; VkDeviceMemory sm; void* map = NULL;
+    size_t bytes = (size_t)w * h * 4;
+    if (!create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &sb, &sm, &map)) return 0;
+    memcpy(map, rgba, bytes);
+    VkImageCreateInfo ici={VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO}; ici.imageType=VK_IMAGE_TYPE_2D; ici.format=VK_FORMAT_R8G8B8A8_UNORM;
+    ici.extent.width=(uint32_t)w; ici.extent.height=(uint32_t)h; ici.extent.depth=1; ici.mipLevels=1; ici.arrayLayers=1; ici.samples=VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling=VK_IMAGE_TILING_OPTIMAL; ici.usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT; ici.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(s_device,&ici,NULL,&o->img) != VK_SUCCESS) { vkDestroyBuffer(s_device,sb,NULL); vkFreeMemory(s_device,sm,NULL); return 0; }
+    VkMemoryRequirements ir; vkGetImageMemoryRequirements(s_device,o->img,&ir);
+    VkMemoryAllocateInfo ai={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize=ir.size; ai.memoryTypeIndex=find_mem_type(ir.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    vkAllocateMemory(s_device,&ai,NULL,&o->mem); vkBindImageMemory(s_device,o->img,o->mem,0);
+    VkCommandBuffer cmd = begin_one_shot();
+    cmd_barrier(cmd,o->img,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,0,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkBufferImageCopy copy={0}; copy.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; copy.imageSubresource.layerCount=1;
+    copy.imageExtent.width=(uint32_t)w; copy.imageExtent.height=(uint32_t)h; copy.imageExtent.depth=1;
+    vkCmdCopyBufferToImage(cmd,sb,o->img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+    cmd_barrier(cmd,o->img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
+    end_one_shot_submit(cmd);
+    vkDestroyBuffer(s_device,sb,NULL); vkUnmapMemory(s_device,sm); vkFreeMemory(s_device,sm,NULL);
+    o->w = w; o->h = h;
+    return 1;
+}
+
+void port_vk_overlay_draw(int slot, int x, int y)
+{
+    if (slot < 0 || slot >= PORT_VK_OVERLAY_SLOTS || !s_ov[slot].img) return;
+    if (s_ovDrawCount >= PORT_VK_OVERLAY_DRAWS) return;
+    s_ovDraws[s_ovDrawCount].slot = slot; s_ovDraws[s_ovDrawCount].x = x; s_ovDraws[s_ovDrawCount].y = y;
+    s_ovDrawCount++;
+}
+
+/* Lets port_input.c lay out the overlay, then blits what it queued. dst is in TRANSFER_DST. */
+static void overlay_record(VkCommandBuffer cmd, VkImage dst, uint32_t frameW, uint32_t frameH)
+{
+    VkOffset3D o0, o1;
+    letterbox_dst(frameW, frameH, &o0, &o1);
+    s_ovDrawCount = 0;
+    Port_Input_DrawOverlay((int)s_extent.width, (int)s_extent.height, o0.x, o0.y, o1.x, o1.y);
+    for (int i = 0; i < s_ovDrawCount; i++) {
+        const OvSprite* o = &s_ov[s_ovDraws[i].slot];
+        int x0 = s_ovDraws[i].x, y0 = s_ovDraws[i].y, x1 = x0 + o->w, y1 = y0 + o->h;
+        int sx0 = 0, sy0 = 0;
+        if (x0 < 0) { sx0 = -x0; x0 = 0; }
+        if (y0 < 0) { sy0 = -y0; y0 = 0; }
+        if (x1 > (int)s_extent.width) x1 = (int)s_extent.width;
+        if (y1 > (int)s_extent.height) y1 = (int)s_extent.height;
+        if (x1 <= x0 || y1 <= y0) continue;
+        /* after the frame's blit (and the sprite before, which may overlap) */
+        VkImageMemoryBarrier mb = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        mb.oldLayout = mb.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        mb.image = dst; mb.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; mb.subresourceRange.levelCount = 1; mb.subresourceRange.layerCount = 1;
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &mb);
+        VkImageBlit b = {0};
+        b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1;
+        b.srcOffsets[0].x = sx0; b.srcOffsets[0].y = sy0;
+        b.srcOffsets[1].x = sx0 + (x1 - x0); b.srcOffsets[1].y = sy0 + (y1 - y0); b.srcOffsets[1].z = 1;
+        b.dstSubresource = b.srcSubresource;
+        b.dstOffsets[0].x = x0; b.dstOffsets[0].y = y0;
+        b.dstOffsets[1].x = x1; b.dstOffsets[1].y = y1; b.dstOffsets[1].z = 1;
+        vkCmdBlitImage(cmd, o->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    }
+    s_ovDrawCount = 0;
 }
 
 int port_vk_init(SDL_Window* window)
@@ -750,6 +855,7 @@ int port_vk_end_frame_present(void)
     blit.dstSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; blit.dstSubresource.layerCount=1;
     letterbox_dst((uint32_t)s_rtW, (uint32_t)s_rtH, &blit.dstOffsets[0], &blit.dstOffsets[1]);
     vkCmdBlitImage(s_cmd, s_rtImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_swapImages[imgIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+    overlay_record(s_cmd, s_swapImages[imgIndex], (uint32_t)s_rtW, (uint32_t)s_rtH);
     cmd_barrier(s_cmd, s_swapImages[imgIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     cmd_barrier(s_cmd, s_rtImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 
@@ -812,6 +918,7 @@ void port_vk_present_565(const void* pixels, int w, int h, int pitch)
     VkImageBlit blit={0}; blit.srcSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; blit.srcSubresource.layerCount=1; blit.srcOffsets[1].x=w; blit.srcOffsets[1].y=h; blit.srcOffsets[1].z=1; blit.dstSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT; blit.dstSubresource.layerCount=1;
     letterbox_dst((uint32_t)w, (uint32_t)h, &blit.dstOffsets[0], &blit.dstOffsets[1]);
     vkCmdBlitImage(s_cmd,si,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,s_swapImages[imgIndex],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_LINEAR);
+    overlay_record(s_cmd, s_swapImages[imgIndex], (uint32_t)w, (uint32_t)h);
     cmd_barrier(s_cmd,s_swapImages[imgIndex],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_ACCESS_TRANSFER_WRITE_BIT,0,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     cmd_barrier(s_cmd,si,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_ACCESS_TRANSFER_READ_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT);
     vkEndCommandBuffer(s_cmd);
@@ -829,6 +936,7 @@ void port_vk_shutdown(void)
     vkDeviceWaitIdle(s_device);
     destroy_rt();
     for (uint32_t i=1;i<4096;i++) destroy_texture_slot(i);
+    for (int i=0;i<PORT_VK_OVERLAY_SLOTS;i++) overlay_destroy_slot(i);
     if (s_pipeline) vkDestroyPipeline(s_device,s_pipeline,NULL);
     if (s_pipelineNoBlend) vkDestroyPipeline(s_device,s_pipelineNoBlend,NULL);
     if (s_pipelineBlendNoDepth) vkDestroyPipeline(s_device,s_pipelineBlendNoDepth,NULL);

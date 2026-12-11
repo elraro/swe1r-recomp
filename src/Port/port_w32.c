@@ -6,6 +6,7 @@
 #include "types.h"
 #include "globals.h"
 #include "port_internal.h"
+#include "port_input.h"
 
 static SDL_Window* s_window = NULL;
 static int s_win_w = 640;
@@ -53,10 +54,41 @@ static void push_msg(UINT msg, WPARAM wp, LPARAM lp)
     s_has_pending = 1;
 }
 
+/* Gamepad/touch menu keys and touch-as-mouse (port_input.c) as window messages. */
+static int push_input_message(void)
+{
+    int down;
+    unsigned vk;
+    Port_InputMouse m;
+    if (Port_Input_NextKeyMessage(&down, &vk)) {
+        push_msg(down ? WM_KEYDOWN : WM_KEYUP, vk, 0);
+        return 1;
+    }
+    if (Port_Input_NextMouse(&m)) {
+        float fx, fy;
+        port_vk_window_to_frame(m.x, m.y, s_win_w, s_win_h, &fx, &fy);
+        int x = (int)fx, y = (int)fy;
+        UINT msg = m.message == 1 ? WM_LBUTTONDOWN : m.message == 2 ? WM_LBUTTONUP : WM_MOUSEMOVE;
+        s_mouse_x = x; s_mouse_y = y;
+        s_pending_msg.hwnd = s_hwnd;
+        s_pending_msg.message = msg;
+        s_pending_msg.wParam = 0;
+        s_pending_msg.lParam = (LPARAM)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
+        s_pending_msg.time = timeGetTime();
+        s_pending_msg.pt.x = x; s_pending_msg.pt.y = y;
+        s_has_pending = 1;
+        return 1;
+    }
+    return 0;
+}
+
 void Port_PumpSDLEvents(void)
 {
     SDL_Event ev;
+    if (push_input_message()) return;
     while (SDL_PollEvent(&ev)) {
+        Port_Input_HandleEvent(&ev);
+        if (push_input_message()) return;
         switch (ev.type) {
         case SDL_EVENT_QUIT:
             fprintf(stderr, "[port] SDL_EVENT_QUIT (ignored during bringup)\n");
@@ -165,12 +197,16 @@ HWND CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, D
     if (nWidth > 0) s_win_w = nWidth;
     if (nHeight > 0) s_win_h = nHeight;
     if (!SDL_WasInit(SDL_INIT_VIDEO)) {
+        Port_Input_Init();
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK)) {
             fprintf(stderr, "[port] SDL_Init failed: %s\n", SDL_GetError());
         }
     }
     if (!s_window) {
         Uint32 flags = SDL_WINDOW_RESIZABLE;
+#ifdef __ANDROID__
+        flags |= SDL_WINDOW_FULLSCREEN; /* immersive: no status or navigation bar */
+#endif
         /* Try Vulkan window first; fall back to normal window for dummy/offscreen. */
         s_window = SDL_CreateWindow(lpWindowName ? lpWindowName : "SWE1R", s_win_w, s_win_h, flags | SDL_WINDOW_VULKAN);
         if (!s_window) {

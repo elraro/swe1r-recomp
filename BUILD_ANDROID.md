@@ -78,11 +78,38 @@ the workflow artifact `swe1r-android-<commit>`.
   control word) fall back to libm, so float results can differ from retail in the last bits.
 - `-fsigned-char`: ARM's `char` is unsigned by default; the game assumes x86's signed `char`.
 
+## Controls
+
+Both kinds of control press the keys of the game's default keyboard bindings, so the game's own
+control settings still apply (`src/Port/port_input.c`).
+
+**Touch** (shown while no gamepad is connected). The controls sit in the bars left and right of
+the 4:3 picture:
+
+| Control | Key | |
+|---|---|---|
+| Stick (lower left) | arrow keys, analog | steer and pitch; walks through menus |
+| THRUST | Enter | thrust; selects in menus |
+| BOOST | Left Shift | boost |
+| BRAKE | S | brake |
+| SLIDE | Space | slide |
+| FIX | R | repair |
+| pause sign | Escape | pause; back in menus |
+| CAM / BACK | Grave accent / Tab | camera / look back |
+
+A touch anywhere else acts as the mouse in the picture.
+
+**Gamepad**: left stick or D-pad to steer, pitch and move through menus; A to thrust and select;
+B to go back; right trigger to thrust; left trigger to brake; X to boost; Y to repair; LB to slide;
+RB to look back; right stick to roll; Back for camera; Start to pause. Gamepads work in the Linux
+port too.
+
+The back button acts as Escape.
+
 ## Runtime notes
 
-- The screen stays in landscape. The game's frame is letterboxed (aspect kept) into the screen,
-  and touches and mouse positions map back to the game's coordinates. A touch acts as the mouse.
-- The back button acts as Escape.
+- The screen stays in landscape, fullscreen. The game's frame is letterboxed (aspect kept) into
+  the screen, and touch and mouse positions map back to the game's coordinates.
 - Vulkan: the swapchain takes the format and alpha mode the surface offers (Android surfaces often
   have only RGBA8/INHERIT), leaves rotation to the compositor, and is recreated when the app comes
   back from the background.

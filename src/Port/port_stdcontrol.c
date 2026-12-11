@@ -2,6 +2,7 @@
 #include "globals.h"
 #include "engine_config.h"
 #include <SDL3/SDL.h>
+#include "port_input.h"
 #include <string.h>
 
 static int s_startup = 0;
@@ -151,6 +152,10 @@ static void port_update_keyboard(void)
         if (dik > 0 && dik < (int)(sizeof(stdControl_aKeyInfos)/sizeof(stdControl_aKeyInfos[0])))
             stdControl_aKeyInfos[dik] = 1;
     }
+    /* gamepads and touch controls press the same keys */
+    Port_Input_Poll();
+    for (int i = 1; i < 256; i++)
+        if (Port_Input_KeyDown(i)) stdControl_aKeyInfos[i] = 1;
 }
 
 static void port_update_mouse(void)
@@ -164,7 +169,7 @@ static void port_update_mouse(void)
     /* mouse buttons */
     int base = STDCONTROL_MOUSE_KEY_BASE;
     if (base + 3 < (int)(sizeof(stdControl_aKeyInfos)/sizeof(stdControl_aKeyInfos[0]))) {
-        stdControl_aKeyInfos[base + 0] = (buttons & SDL_BUTTON_LMASK) ? 1 : 0;
+        stdControl_aKeyInfos[base + 0] = ((buttons & SDL_BUTTON_LMASK) || Port_Input_MouseButtonDown()) ? 1 : 0;
         stdControl_aKeyInfos[base + 1] = (buttons & SDL_BUTTON_RMASK) ? 1 : 0;
         stdControl_aKeyInfos[base + 2] = (buttons & SDL_BUTTON_MMASK) ? 1 : 0;
         stdControl_aKeyInfos[base + 3] = (buttons & SDL_BUTTON_X1MASK) ? 1 : 0;
@@ -203,7 +208,13 @@ long double stdControl_ReadAxis(int controlId)
     if (controlId >= (int)(sizeof(stdControl_aAxisPos)/sizeof(stdControl_aAxisPos[0]))) return 0.0;
     return (long double)stdControl_aAxisPos[controlId];
 }
-long double stdControl_ReadKeyAsAxis(unsigned int keyId) { return stdControl_ReadKey(keyId, NULL) ? 1.0 : 0.0; }
+long double stdControl_ReadKeyAsAxis(unsigned int keyId)
+{
+    /* a stick held part way gives the arrow keys part of their travel */
+    float analog = keyId < 256 ? Port_Input_KeyAxis((int)keyId) : 0.0f;
+    if (analog > 0.0f && analog < 1.0f) return analog;
+    return stdControl_ReadKey(keyId, NULL) ? 1.0 : 0.0;
+}
 int stdControl_ReadAxisAsKeyEx(int controlId) { (void)controlId; return 0; }
 int stdControl_ReadKey(unsigned int keyNum, int* pNumPressed)
 {
