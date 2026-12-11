@@ -48,7 +48,8 @@ ExternalProject_Add(swr_guest
     INSTALL_COMMAND ""
     BUILD_BYPRODUCTS ${SWR_GUEST_WASM})
 
-# 2. wasm32 -> C. Split into parts so they compile in parallel.
+# 2. wasm32 -> C. Split into parts so they compile in parallel. patch_w2c.py makes indirect calls
+#    with a mismatched function type behave as in the native build instead of trapping.
 set(SWR_W2C_DIR ${CMAKE_CURRENT_BINARY_DIR}/w2c)
 set(SWR_W2C_PARTS 16)
 set(SWR_W2C_SOURCES)
@@ -61,7 +62,8 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SWR_W2C_DIR}
     COMMAND ${SWR_WASM2C} ${SWR_GUEST_WASM} -n swe1r --disable-tail-call --num-outputs=${SWR_W2C_PARTS}
             -o ${SWR_W2C_DIR}/swe1r.c
-    DEPENDS swr_guest ${SWR_GUEST_WASM}
+    COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/wasm/patch_w2c.py ${SWR_W2C_DIR}/swe1r-impl.h
+    DEPENDS swr_guest ${SWR_GUEST_WASM} ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/wasm/patch_w2c.py
     COMMENT "wasm2c: swe1r_guest.wasm -> C"
     VERBATIM)
 set_source_files_properties(${SWR_W2C_SOURCES} PROPERTIES

@@ -15,6 +15,18 @@
 int port_android_setup(void); /* port_android.c */
 #endif
 
+/* patch_w2c.py: the game called function `index` of its table through a pointer of another type.
+ * Reported once per function; the call goes ahead. */
+void swrhost_indirect_type_mismatch(uint32_t index)
+{
+    static uint8_t seen[8192];
+    if (index < sizeof(seen) * 8) {
+        if (seen[index / 8] & (1u << (index % 8))) return;
+        seen[index / 8] |= (uint8_t)(1u << (index % 8));
+    }
+    fprintf(stderr, "[port] indirect call to function %u with another type (called anyway)\n", index);
+}
+
 static struct w2c_env s_env;
 static struct w2c_wasi__snapshot__preview1 s_wasi;
 static w2c_swe1r s_instance;
