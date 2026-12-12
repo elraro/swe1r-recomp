@@ -123,6 +123,9 @@ Differences from the 32-bit builds:
   with a different parameter list, which native builds just perform. `src/Port/wasm/patch_w2c.py`
   edits wasm2c's output so these go ahead too, each reported once in `swe1r.log`
   (`indirect call to function N with another type`).
+- The guest's stack is 24 MiB and comes first, so the game's own data and heap start at 24 MiB.
+  Anything in 0x4ac000-0xece000 is taken for a retail address and remapped into the data image,
+  so no guest pointer may lie there; `src/Port/wasm/guest_main.c` checks this at start-up.
 - Some CPU cost for the translation; the game is from 1999.
 - The 64-bit libraries are 16 KB-aligned (`ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES`), for devices with
   16 KB pages.
@@ -162,10 +165,13 @@ The back button acts as Escape.
 
 ## Runtime notes
 
-- Tested without game assets (they are not in the repository): on an Android 14 x86_64 emulator
-  (64-bit only) the `x86_64` build finds the game folder, builds the hook table, and initializes
-  Vulkan and audio, then stops in `swrText_InitFonts` for lack of the font data, the same point
-  the 32-bit builds reach without assets. `arm64-v8a` is built but was not run here.
+- Tested with the retail game (the 1.0 CD's `gnome` folder) on an Android 14 x86_64 emulator,
+  which runs 64-bit code only: the `x86_64` build plays the intro videos, shows the menus with
+  their text, takes the on-screen controls (THRUST confirms in menus), goes through player, pod
+  and track selection, and runs a race on Tatooine with the HUD, timer and minimap. `arm64-v8a`
+  is built the same way but was not run on a device. No 32-bit build was run with game data
+  after the changes of December 2026 (`-fwrapv`, the texture `QueryInterface` fix).
+- The intro videos cannot be skipped.
 
 - The screen stays in landscape, fullscreen. The game's frame is letterboxed (aspect kept) into
   the screen, and touch and mouse positions map back to the game's coordinates.
