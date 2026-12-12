@@ -331,8 +331,13 @@ if(SWR_PORT)
         target_link_options(${SWR_PORT_TARGET} PRIVATE
             # Native functions (src/Port/wasm/host_*.c) the game calls.
             "-Wl,--allow-undefined-file=${CMAKE_CURRENT_SOURCE_DIR}/src/Port/wasm/imports.txt"
-            # Retail used a 1 MiB stack; a stack below the data makes an overflow trap.
-            "-Wl,-z,stack-size=8388608" "-Wl,--stack-first"
+            # The stack goes below the data, so an overflow traps. Its size also puts the game's
+            # own data and heap at 24 MiB and up: anything in [SWR_DATA_LO, SWR_DATA_HI)
+            # (0x4ac000-0xece000) is taken for a retail address and remapped into the data image
+            # (swr_data_ptr, swrText_InitFonts, the relocation passes), so no guest pointer may
+            # lie there. The stack starts at 24 MiB too and would have to pass 8.5 MiB to reach
+            # it (retail used 1 MiB). guest_main.c checks the layout at start-up.
+            "-Wl,-z,stack-size=25165824" "-Wl,--stack-first"
             # Guest functions the native side calls back (port_vulkan.c).
             "-Wl,--export=port_ddraw_tss_address_u" "-Wl,--export=port_ddraw_tss_address_v"
             "-Wl,--export=malloc" "-Wl,--export=free"
