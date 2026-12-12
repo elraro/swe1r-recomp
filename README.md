@@ -32,7 +32,7 @@ DDrawCompat or dgVoodoo in the game folder is recommended on modern Windows.
 
 ## Ports
 
-The same sources also build as an SDL3 + Vulkan port for Linux (`BUILD_LINUX_PORT.md`) and
+The same sources also build as an SDL3 port (rendering on SDL's GPU API) for Linux (`BUILD_LINUX_PORT.md`) and
 Android (`BUILD_ANDROID.md`: `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`; the 64-bit ABIs run the
 game as wasm32 translated to C; CI builds the APK on every commit).
 

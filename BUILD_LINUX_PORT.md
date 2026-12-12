@@ -1,4 +1,4 @@
-# Linux port build (SDL3 + Vulkan)
+# Linux port build (SDL3, SDL GPU)
 
 This documents the Linux port target (`swe1r_port`) in `swe1r-recomp`.
 
@@ -8,7 +8,7 @@ This documents the Linux port target (`swe1r_port`) in `swe1r-recomp`.
 - CMake (project was tested with `~/.local/opt/cmake/bin/cmake`)
 - Python 3
 - SDL3 (32-bit, pkg-config: `sdl3`)
-- Vulkan loader (32-bit, `libvulkan`/`vulkan`)
+- A Vulkan driver (32-bit), which SDL's GPU API loads itself
 - zlib (32-bit)
 - pthread, dl, m (system)
 - Game data from the GOG install (`SWEP1RCR.EXE` + `data/`)
@@ -53,10 +53,7 @@ SWR_GAME_DIR='/home/thraen/Jeux/gog/star-wars-episode-i-racer/STAR WARS Racer' \
 Port-relevant options:
 
 - `SWR_PORT_LINUX=ON|OFF` (default `OFF`)
-  - Build the Linux/SDL3/Vulkan port target (`swe1r_port`).
-- `SWR_USE_SYSTEM_VULKAN_HEADERS=ON|OFF` (default `OFF`)
-  - `OFF`: use vendored headers from `third_party/vulkan/include` (Vulkan-Headers 1.4.363).
-  - `ON`: use system Vulkan headers (`find_package(Vulkan)` / system include paths).
+  - Build the Linux/SDL3 port target (`swe1r_port`), rendering with SDL's GPU API.
 - `SWR_STANDALONE_OWNED_GUARDED=ON|OFF` (default `OFF`)
   - Adds guard/canary layout checks for owned globals (standalone/port data ownership debugging).
 

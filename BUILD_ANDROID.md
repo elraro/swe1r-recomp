@@ -1,7 +1,7 @@
-# Android port build (SDL3 + Vulkan)
+# Android port build (SDL3, SDL GPU on Vulkan)
 
 The Android port is the Linux port (`BUILD_LINUX_PORT.md`) built with the NDK: the same
-`src/Port` code (SDL3 window/input/audio, DirectDraw/Direct3D on Vulkan), compiled as `libmain.so`
+`src/Port` code (SDL3 window/input/audio, DirectDraw/Direct3D drawn with SDL's GPU API), compiled as `libmain.so`
 and started by SDL's Java activity. The Gradle project is in `android/`.
 
 ## What runs where
@@ -12,7 +12,10 @@ and started by SDL's Java activity. The Gradle project is in `android/`.
   to C with wasm2c and build the C natively (see "The 64-bit build" below). Every current phone
   runs one of them, including arm64-only ones (Pixel 7 and later, ARMv9 cores without AArch32);
   Android picks `arm64-v8a` there.
-- Vulkan 1.0 is required (Android 7.0, API 24, and later).
+- Vulkan 1.0 is required (Android 7.0, API 24, and later), with what SDL's GPU API cannot do
+  without: the `independentBlend`, `imageCubeArray` and `sampleRateShading` features and
+  `VK_KHR_maintenance1`. Phones meeting Android's 2021 baseline have them; some older GPUs do
+  not, and there the game shows a message saying so instead of starting.
 - Game assets are not included. On first start the app asks for the CD image of the PC game
   (`SetupActivity`): the player picks the `.iso` (or a raw 2352-byte-sector `.bin`/`.img`) in the
   system file picker, and the app copies `SWEP1RCR.EXE` and `data/` out of it (about 480 MB, from
@@ -140,9 +143,9 @@ imported game, but not `/sdcard/SWE1R`.
    the 32-bit builds.
 2. `wasm2c` turns it into C (16 files).
 3. That C is compiled for the target with the wasm2c runtime (`third_party/wasm2c-rt`) and the
-   native side: SDL, `port_vulkan.c`, `port_input.c`, `port_android.c` and `src/Port/wasm/host_*.c`.
+   native side: SDL, `port_gpu.c`, `port_input.c`, `port_android.c` and `src/Port/wasm/host_*.c`.
    What the game imports from it is listed in `src/Port/wasm/imports.txt`: SDL calls (SDL objects
-   become handles, events are copied in), Vulkan presentation, touch/gamepad state, and WASI
+   become handles, events are copied in), rendering, touch/gamepad state, and WASI
    for files and clocks, on the device's own file system.
 
 Differences from the 32-bit builds:
@@ -166,7 +169,7 @@ Differences from the 32-bit builds:
   as well as ELF ones). Its 1764 sizes are identical to the `armeabi-v7a` build's.
 
 The same path builds a 64-bit Linux port: `cmake -DSWR_PORT_LINUX=ON -DSWR_PORT_WASM=ON
--DWASI_SDK_PATH=... -DWABT_PATH=...` (needs 64-bit SDL3 and Vulkan instead of the i686 ones).
+-DWASI_SDK_PATH=... -DWABT_PATH=...` (needs a 64-bit SDL3 instead of the i686 one).
 
 ## Controls
 
@@ -208,6 +211,9 @@ The back button acts as Escape.
 
 - The screen stays in landscape, fullscreen. The game's frame is letterboxed (aspect kept) into
   the screen, and touch and mouse positions map back to the game's coordinates.
-- Vulkan: the swapchain takes the format and alpha mode the surface offers (Android surfaces often
-  have only RGBA8/INHERIT), leaves rotation to the compositor, and is recreated when the app comes
-  back from the background.
+- Rendering (`src/Port/port_gpu.c`, after Thraen's SDL GPU renderer) goes through SDL's GPU
+  API, on Vulkan. SDL picks the swapchain's format and alpha mode, leaves rotation to the
+  compositor and rebuilds the swapchain when the app comes back from the background. Tested on
+  the Android 14 x86_64 emulator (SwiftShader, which has every Vulkan feature): menus, the
+  pre-race video and a race render letterboxed with the touch controls, and the picture comes
+  back after Home and reopening.
