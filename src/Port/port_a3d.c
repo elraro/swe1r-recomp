@@ -32,7 +32,9 @@ typedef struct PortA3dSource {
     int playing;
     int looping;
     float gain;
-    int32_t pan;
+    float pitch;
+    float panL;
+    float panR;
     uint32_t freq;
     PortWaveFormat fmt;
     /* play events */
@@ -122,7 +124,19 @@ static HRESULT __stdcall src_Lock(IA3dSource* This, DWORD writeCursor, DWORD byt
     return 0;
 }
 static HRESULT __stdcall src_Unlock(IA3dSource* This, LPVOID p1, DWORD b1, LPVOID p2, DWORD b2) { (void)This;(void)p1;(void)b1;(void)p2;(void)b2; return 0; }
-static HRESULT __stdcall src_Play(IA3dSource* This, int loop) { PortA3dSource* s=(PortA3dSource*)This; s->looping = loop; s->playing = 1; a3d_ensure_audio(); return 0; }
+static HRESULT __stdcall src_Play(IA3dSource* This, int loop) {
+    PortA3dSource* s=(PortA3dSource*)This;
+    /* If a one-shot finished, cursor is at end; restart from beginning. */
+    if (!s->looping || loop) {
+        /* don't disturb streaming sources mid-buffer unless they ended */
+        if (s->bufSize > 0 && s->playCursor + (s->fmt.nChannels ? s->fmt.nChannels : 1) * ((s->fmt.wBitsPerSample==8)?1:2) > s->bufSize)
+            { s->playCursor = 0; s->playFrac = 0; }
+    }
+    s->looping = loop;
+    s->playing = 1;
+    a3d_ensure_audio();
+    return 0;
+}
 static HRESULT __stdcall src_Stop(IA3dSource* This) { ((PortA3dSource*)This)->playing = 0; return 0; }
 static HRESULT __stdcall src_Rewind(IA3dSource* This) { PortA3dSource* s=(PortA3dSource*)This; s->playCursor = 0; s->playFrac = 0; return 0; }
 static HRESULT __stdcall src_SetWaveTime(IA3dSource* This, A3DVAL t) { (void)This;(void)t; return 0; }
@@ -151,8 +165,8 @@ static HRESULT __stdcall src_SetMinMaxDistance(IA3dSource* This,A3DVAL a,A3DVAL 
 static HRESULT __stdcall src_GetMinMaxDistance(IA3dSource* This,LPA3DVAL a,LPA3DVAL b,LPDWORD c){if(a)*a=0;if(b)*b=0;if(c)*c=0;(void)This;return 0;}
 static HRESULT __stdcall src_SetGain(IA3dSource* This,A3DVAL g){((PortA3dSource*)This)->gain=g;return 0;}
 static HRESULT __stdcall src_GetGain(IA3dSource* This,LPA3DVAL g){if(g)*g=((PortA3dSource*)This)->gain;return 0;}
-static HRESULT __stdcall src_SetPitch(IA3dSource* This,A3DVAL p){(void)This;(void)p;return 0;}
-static HRESULT __stdcall src_GetPitch(IA3dSource* This,LPA3DVAL p){if(p)*p=1.0f;(void)This;return 0;}
+static HRESULT __stdcall src_SetPitch(IA3dSource* This,A3DVAL p){ PortA3dSource* s=(PortA3dSource*)This; s->pitch = p; return 0; }
+static HRESULT __stdcall src_GetPitch(IA3dSource* This,LPA3DVAL p){ if(p)*p=((PortA3dSource*)This)->pitch; return 0; }
 static HRESULT __stdcall src_SetDopplerScale(IA3dSource* This,A3DVAL v){(void)This;(void)v;return 0;}
 static HRESULT __stdcall src_GetDopplerScale(IA3dSource* This,LPA3DVAL v){if(v)*v=1;(void)This;return 0;}
 static HRESULT __stdcall src_SetDistanceModelScale(IA3dSource* This,A3DVAL v){(void)This;(void)v;return 0;}
@@ -166,7 +180,14 @@ static HRESULT __stdcall src_GetRenderMode(IA3dSource* This,LPDWORD m){if(m)*m=1
 static HRESULT __stdcall src_GetAudibility(IA3dSource* This,LPA3DVAL a){if(a)*a=1;(void)This;return 0;}
 static HRESULT __stdcall src_GetOcclusionFactor(IA3dSource* This,LPA3DVAL a){if(a)*a=0;(void)This;return 0;}
 static HRESULT __stdcall src_GetStatus(IA3dSource* This,LPDWORD st){ PortA3dSource* s=(PortA3dSource*)This; if(st)*st = s->playing ? 1 : 0; return 0; }
-static HRESULT __stdcall src_SetPanValues(IA3dSource* This,DWORD n,LPA3DVAL v){ (void)n; PortA3dSource* s=(PortA3dSource*)This; if(v) s->pan = (int32_t)((v[0]-0.5f)*2000.0f); return 0; }
+static HRESULT __stdcall src_SetPanValues(IA3dSource* This,DWORD n,LPA3DVAL v){
+    PortA3dSource* s=(PortA3dSource*)This;
+    if (!v || n == 0) return 0;
+    if (n == 1) { /* single pan value: treat as 0..1 or -1..1? store as balance */ float p=v[0]; s->panL = 1.0f; s->panR = 1.0f; if(p<0) s->panR = 1.0f+p; if(p>0) s->panL = 1.0f-p; return 0; }
+    s->panL = v[0];
+    s->panR = v[1];
+    return 0;
+}
 static HRESULT __stdcall src_GetPanValues(IA3dSource* This,DWORD n,LPA3DVAL v){(void)This;(void)n;(void)v;return 0;}
 static HRESULT __stdcall src_SetPlayEvent(IA3dSource* This,DWORD pos,HANDLE h){
     PortA3dSource* s=(PortA3dSource*)This;
@@ -214,6 +235,9 @@ static PortA3dSource* make_source(void) {
     s->iface.lpVtbl = &g_srcVtbl;
     s->vtbl = &g_srcVtbl;
     s->gain = 1.0f;
+    s->pitch = 1.0f;
+    s->panL = 1.0f;
+    s->panR = 1.0f;
     s->fmt.wFormatTag = 1;
     s->fmt.nChannels = 1;
     s->fmt.nSamplesPerSec = 22050;
@@ -348,7 +372,7 @@ static int a3d_mix_chunk(int wantMs) {
             int frameSize = ch * bps;
             if (frameSize <= 0) continue;
             int srcRate = s->fmt.nSamplesPerSec ? (int)s->fmt.nSamplesPerSec : 22050;
-            double step = (double)srcRate / 22050.0;
+            double step = ((double)srcRate * (s->pitch > 0.01f ? (double)s->pitch : 1.0)) / 22050.0;
             uint32_t oldPos = s->playCursor;
             for (int i=0;i<samples;i++) {
                 uint32_t cur = s->playCursor;
@@ -374,8 +398,10 @@ static int a3d_mix_chunk(int wantMs) {
                 int32_t r = (int32_t)(r0 + (r1-r0)*frac);
                 float g = s->gain;
                 if (g < 0) g = 0; if (g > 1) g = 1;
-                int vl = mixbuf[i*2] + (int)(l * g);
-                int vr = mixbuf[i*2+1] + (int)(r * g);
+                float lg = g * s->panL;
+                float rg = g * s->panR;
+                int vl = mixbuf[i*2] + (int)(l * lg);
+                int vr = mixbuf[i*2+1] + (int)(r * rg);
                 if (vl>32767) vl=32767; if (vl<-32768) vl=-32768;
                 if (vr>32767) vr=32767; if (vr<-32768) vr=-32768;
                 mixbuf[i*2] = (int16_t)vl;

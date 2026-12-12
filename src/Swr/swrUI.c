@@ -2597,6 +2597,8 @@ void swrUI_NavigateFocus(swrUI_unk* element, int vk)
         target = element;
     }
     if (target != NULL) {
+        if (target != element)
+            swrSound_PlayUISound(0x58);
         swrUI_FocusElement(target, 1);
         if (((uint8_t)target->widget_class & swrUI_CLASS_LIST_ITEM) == swrUI_CLASS_LIST_ITEM)
             swrUI_SelectListItem(swrUI_FindChildByText(target->prev, target->str_allocated), 1);
