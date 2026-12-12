@@ -313,8 +313,12 @@ if(SWR_PORT)
     target_compile_definitions(${SWR_PORT_TARGET} PRIVATE
         GLFW_INCLUDE_NONE=1 SWR_STANDALONE=1 SWR_DATA_RELOC=1 SWR_GLOBALS_OWNED=1
         _GNU_SOURCE)
+    # The game was built with MSVC, which wraps signed overflow and does not optimise on type
+    # aliasing; the reconstructed code relies on both (swrUtils_Rand's LCG overflows on
+    # purpose). Without -fwrapv clang dropped its sign test, so random picks came out negative:
+    # pilot and planet indices of -22, -2, and a crash at race start.
     target_compile_options(${SWR_PORT_TARGET} PRIVATE
-        -g ${SWR_PORT_ARCH_FLAGS}
+        -g ${SWR_PORT_ARCH_FLAGS} -fwrapv -fno-strict-aliasing
         -Wno-multichar -Werror=incompatible-pointer-types -Werror=implicit-function-declaration)
     if(SWR_PORT_LINK_FLAGS)
         target_link_options(${SWR_PORT_TARGET} PRIVATE ${SWR_PORT_LINK_FLAGS})
