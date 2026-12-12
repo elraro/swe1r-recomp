@@ -1,4 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SWE1R Recomp</string>
+
+    <!-- SetupActivity: first start, before the game data is in place -->
+    <string name="setup_title">Star Wars Episode I: Racer</string>
+    <string name="setup_body">The game\'s files are not included. Choose the CD image of the PC game (an .iso file, or a raw .bin/.img): the app copies the game out of it, about 500 MB, into its own storage. This is done once; the image is not needed afterwards.</string>
+    <string name="setup_pick">Choose the CD image…</string>
+    <string name="setup_copying">Reading the CD image…</string>
+    <string name="setup_progress">%1$d of %2$d MB\n%3$s</string>
+    <string name="setup_cancelled">Cancelled.</string>
+    <string name="setup_failed">The game could not be imported</string>
+    <string name="setup_no_picker">No app on this device can choose a file.</string>
+    <string name="setup_no_storage">The app\'s storage folder is not available.</string>
+    <string name="setup_not_racer">This CD image has no SWEP1RCR.EXE with a data folder next to it. Choose the image of the Star Wars Episode I: Racer PC CD.</string>
+    <string name="setup_bad_image">This file could not be read as a CD image (%1$s). If it is on a cloud drive, copy it to the device first.</string>
+    <string name="setup_no_space">Not enough free space: the game needs %1$d MB.</string>
+    <string name="setup_copy_failed">Copying stopped: %1$s</string>
+    <string name="setup_shared">Or copy the \"data\" folder and SWEP1RCR.EXE of an installed copy into %1$s and allow the app to access all files.</string>
+    <string name="setup_use_shared">Use the SWE1R folder</string>
+    <string name="setup_shared_missing">%1$s does not hold a \"data\" folder and SWEP1RCR.EXE.</string>
 </resources>

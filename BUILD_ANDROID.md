@@ -13,34 +13,44 @@ and started by SDL's Java activity. The Gradle project is in `android/`.
   runs one of them, including arm64-only ones (Pixel 7 and later, ARMv9 cores without AArch32);
   Android picks `arm64-v8a` there.
 - Vulkan 1.0 is required (Android 7.0, API 24, and later).
-- Game assets are not included. Copy `data/` and `SWEP1RCR.EXE` from an installed copy of the
-  PC game into a folder named `SWE1R` at the top of the device's shared storage:
+- Game assets are not included. On first start the app asks for the CD image of the PC game
+  (`SetupActivity`): the player picks the `.iso` (or a raw 2352-byte-sector `.bin`/`.img`) in the
+  system file picker, and the app copies `SWEP1RCR.EXE` and `data/` out of it (about 480 MB, from
+  `/gnome` on the Racer CD) into its own folder:
 
   ```
-  /storage/emulated/0/SWE1R/      (/sdcard/SWE1R)
+  /storage/emulated/0/Android/data/org.swe1r.port/files/
       data/
       SWEP1RCR.EXE
   ```
 
-  Any file manager can do this, as can a computer over USB, or adb:
+  That needs no permission, and the image is not needed afterwards. The CD image is read in
+  place (`IsoImage.java`, ISO 9660 with or without Joliet), so it can stay in Downloads or on an
+  SD card. Files go to a staging folder and are moved into place at the end, the EXE last, so an
+  interrupted import is not taken for a game; the next start cleans it up and asks again.
+  Importing again keeps the saves in `data/player` and `data/config`. Later starts go straight
+  to the game. The importer can be tried on a desktop:
+
+  ```sh
+  javac -d /tmp/gi android/app/src/main/java/org/swe1r/port/{IsoImage,GameImport}.java
+  java -cp /tmp/gi org.swe1r.port.GameImport racer.iso outdir
+  ```
+
+  The game can instead be copied by hand from an installed copy into a folder named `SWE1R` at
+  the top of shared storage, with a file manager, over USB, or with adb:
 
   ```sh
   adb shell mkdir -p /sdcard/SWE1R
   adb push data SWEP1RCR.EXE /sdcard/SWE1R/
   ```
 
-  Reading that folder needs the storage permission. On first start the app opens the
-  "All files access" setting (Android 11 and later) or asks for storage access (Android 6 to 10).
-  Allow it, then start the app again.
+  Reading that folder needs the storage permission: the setup screen's "Use the SWE1R folder"
+  opens the "All files access" setting (Android 11 and later) or asks for storage access
+  (Android 6 to 10). The app's own folder is used first when it holds the game.
 
-  The app's own folder, `/storage/emulated/0/Android/data/org.swe1r.port/files/`, is used first if
-  it holds the game, and needs no permission. On Android 11 and later, though, adb and most file
-  managers cannot write there. (Tested on an Android 11 x86 emulator: `adb push` to `/sdcard/SWE1R`
-  works; `adb push` into `Android/data/...` is denied.)
-
-  If the game is in neither place, the app shows a message naming both folders. The port's log is
-  always `swe1r.log` in the app's own folder. Saves go to `data/player` and `data/config` next to
-  the game data, as on PC.
+  If the game is in neither place, the native side shows a message naming both folders. The
+  port's log is always `swe1r.log` in the app's own folder. Saves go to `data/player` and
+  `data/config` next to the game data, as on PC.
 
 ## Requirements
 

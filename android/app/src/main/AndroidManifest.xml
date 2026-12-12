@@ -13,7 +13,8 @@
     <!-- Gamepad rumble. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Game data in /storage/emulated/0/SWE1R (RacerActivity): read and saved games written. -->
+    <!-- Game data in /storage/emulated/0/SWE1R, if the player keeps it there (SetupActivity): read and
+         saved games written. Not needed for the game imported into the app's own folder. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
@@ -29,6 +30,18 @@
         android:enableOnBackInvokedCallback="false"
         android:hardwareAccelerated="true">
 
+        <!-- Launcher: starts the game, or first imports it from the CD image (SetupActivity.java). -->
+        <activity
+            android:name=".SetupActivity"
+            android:label="@string/app_name"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".RacerActivity"
             android:label="@string/app_name"
@@ -38,10 +51,6 @@
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true"
             android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
             </intent-filter>

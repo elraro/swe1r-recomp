@@ -41,7 +41,8 @@ static int port_android_has_game(const char* dir, char* exe, size_t exe_size)
  *  - the app's own folder on shared storage, /storage/emulated/0/Android/data/<package>/files,
  *    which needs no permission (but which file managers and adb often cannot write), or
  *  - /storage/emulated/0/SWE1R, which anything can write, read with the storage permission
- *    ("All files access" from Android 11; RacerActivity asks for it).
+ *    ("All files access" from Android 11; SetupActivity asks for it).
+ * SetupActivity (Java) imports the game from its CD image into the first.
  * The log goes to the app's folder. Returns 0 when the game data is in neither place. */
 int port_android_setup(void)
 {
@@ -78,13 +79,12 @@ int port_android_setup(void)
         char msg[1400];
         snprintf(msg, sizeof(msg),
                  "Game data not found.\n\n"
-                 "Copy the \"data\" folder and SWEP1RCR.EXE from an installed copy of "
-                 "Star Wars Episode I: Racer (PC) into a folder named SWE1R on the device's "
-                 "storage:\n\n%s\n\n"
+                 "Start the app again and choose the CD image of Star Wars Episode I: Racer "
+                 "(PC): the game is copied from it into the app's folder,\n%s\n\n"
+                 "Or copy the \"data\" folder and SWEP1RCR.EXE of an installed copy into\n%s\n"
                  "(with a file manager, over USB, or: adb push data SWEP1RCR.EXE %s/)\n"
-                 "and allow the app to access files when asked. Then start it again.\n\n"
-                 "The app's own folder works too, without the permission:\n%s",
-                 shared, shared, own);
+                 "and allow the app to access all files.",
+                 own, shared, shared);
         fprintf(stderr, "[port] android: %s\n", msg);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Episode I Racer", msg, NULL);
         return 0;
