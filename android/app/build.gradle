@@ -14,6 +14,15 @@ def swrPython = project.findProperty('swr.python') ?: System.getenv('SWR_PYTHON'
 // and WABT_PATH. Without them only the 32-bit ABIs are built.
 def wasiSdk = project.findProperty('swr.wasiSdk') ?: System.getenv('WASI_SDK_PATH')
 def wabt = project.findProperty('swr.wabt') ?: System.getenv('WABT_PATH')
+// One signing key for every build, so a new APK installs over the last one: SWR_KEYSTORE (path),
+// SWR_KEYSTORE_PASSWORD, SWR_KEY_ALIAS and SWR_KEY_PASSWORD (or -Pswr.keystore=... etc.). CI
+// passes them from repository secrets (.github/workflows/android.yml). Without them the build
+// is signed with the local debug key, which cannot update an APK signed with the shared one.
+def prop = { String name, String env -> project.findProperty(name) ?: System.getenv(env) }
+def swrKeystore = prop('swr.keystore', 'SWR_KEYSTORE')
+def swrSigned = swrKeystore && file(swrKeystore).isFile()
+// Android installs an update only with the same or a higher versionCode: CI passes its run number.
+def swrVersionCode = (prop('swr.versionCode', 'SWR_VERSION_CODE') ?: '1') as int
 def abis = ['armeabi-v7a', 'x86']
 if (wasiSdk && wabt) {
     abis += ['arm64-v8a', 'x86_64']
@@ -30,8 +39,8 @@ android {
         applicationId 'org.swe1r.port'
         minSdk 24          // Vulkan
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0'
+        versionCode swrVersionCode
+        versionName "0.1.${swrVersionCode}"
 
         ndk {
             abiFilters(*abis)
@@ -51,14 +60,31 @@ android {
         }
     }
 
+    signingConfigs {
+        if (swrSigned) {
+            shared {
+                storeFile file(swrKeystore)
+                storePassword prop('swr.keystorePassword', 'SWR_KEYSTORE_PASSWORD')
+                keyAlias prop('swr.keyAlias', 'SWR_KEY_ALIAS') ?: 'swe1r'
+                keyPassword prop('swr.keyPassword', 'SWR_KEY_PASSWORD') ?: prop('swr.keystorePassword', 'SWR_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
     buildTypes {
         debug {
+            if (swrSigned) {
+                signingConfig signingConfigs.shared
+            }
             // Optimized native code even in the installable debug-signed build.
             externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=RelWithDebInfo' } }
             jniDebuggable true
         }
         release {
             minifyEnabled false
+            if (swrSigned) {
+                signingConfig signingConfigs.shared
+            }
         }
     }
 

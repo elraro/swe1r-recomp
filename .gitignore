@@ -4,3 +4,6 @@ CMakeUserPresets.json
 __pycache__/
 *.pyc
 *.exe
+# Android signing keys never go in the repository (BUILD_ANDROID.md, "Signing")
+*.jks
+*.keystore

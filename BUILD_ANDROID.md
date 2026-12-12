@@ -91,8 +91,31 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 CI (`.github/workflows/android.yml`) downloads pinned wasi-sdk and WABT releases, builds the APK
 with all four ABIs on every push and pull request, and uploads it as the workflow artifact
 `swe1r-android-<commit>`. A push of several commits builds its newest one.
-Each CI run signs with a fresh debug key, so a CI APK does not install over one from another run:
-uninstall first. Uninstalling deletes the app's own folder, but not `/sdcard/SWE1R`.
+
+### Signing
+
+Android installs a new APK over an old one only when both are signed with the same key and the
+new `versionCode` is not lower. CI signs every APK with the project's key and uses the run number
+as `versionCode` (`versionName` `0.1.<run>`), so each CI APK updates the last one in place,
+keeping the imported game and the saves.
+
+- The key is a PKCS12 keystore, alias `swe1r`, kept out of the repository (`*.jks` is ignored).
+  Its certificate's SHA-256 is
+  `5e2f36702b557a545ccb9793a2189193f057be0d9a578ffcbea56ac0324a246a`; CI checks each APK
+  against it.
+- CI reads it from two repository secrets: `ANDROID_KEYSTORE_BASE64` (the keystore file in
+  base64) and `ANDROID_KEYSTORE_PASSWORD`. Without them (pull requests from forks) the build is
+  debug-signed, with a warning, and that APK cannot update a key-signed one.
+- A local build signs with the key when given `SWR_KEYSTORE` (path), `SWR_KEYSTORE_PASSWORD` and
+  `SWR_KEY_ALIAS=swe1r` (or `-Pswr.keystore=...`, `-Pswr.keystorePassword=...`,
+  `-Pswr.keyAlias=...`), and `SWR_VERSION_CODE` above the installed one. Without them it is
+  debug-signed, as before.
+- Losing the key means no more updates: every device would have to uninstall (losing the
+  imported game) and install again. Keep a copy of the keystore and its password.
+
+Going from an APK signed another way (any build before the key, or a local debug build) to a
+key-signed one needs one uninstall. Uninstalling deletes the app's own folder, including the
+imported game, but not `/sdcard/SWE1R`.
 
 ## How the build differs from Linux
 

@@ -1,7 +1,10 @@
 name: Android APK
 
-# Builds the Android port (android/) on every push and pull request and keeps the debug-signed
-# APK, which installs as is, as a workflow artifact. armeabi-v7a and x86 build the game natively;
+# Builds the Android port (android/) on every push and pull request and keeps the APK, which
+# installs as is, as a workflow artifact. It is signed with the project's own key (repository
+# secrets ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD), so each build installs over the
+# last; its versionCode is the run number. Without the secrets (pull requests from forks) the
+# runner's debug key signs it instead, and that APK cannot update one signed with the key. armeabi-v7a and x86 build the game natively;
 # arm64-v8a and x86_64 run it as wasm32 translated to C (cmake/WasmPort.cmake), with wasi-sdk and
 # WABT downloaded below.
 on:
@@ -25,6 +28,8 @@ env:
   WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
   WABT_URL: https://github.com/WebAssembly/wabt/releases/download/1.0.42/wabt-1.0.42-linux-x64.tar.gz
   WABT_SHA256: 84895407a6bbb80e918f33b16b2fb2206021c150b6bc9ff6f761263a745ab131
+  # SHA-256 of the signing certificate (public): the APK is checked against it.
+  SIGNING_CERT_SHA256: 5e2f36702b557a545ccb9793a2189193f057be0d9a578ffcbea56ac0324a246a
 
 jobs:
   apk:
@@ -84,11 +89,36 @@ jobs:
         with:
           validate-wrappers: false
 
+      - name: Signing key
+        id: key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::No signing key (secret ANDROID_KEYSTORE_BASE64): this APK is debug-signed and cannot update one signed with the project's key."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/swe1r.jks"
+          echo "SWR_KEYSTORE=$RUNNER_TEMP/swe1r.jks" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
       - name: Build debug APK
         working-directory: android
         env:
           SWR_PYTHON: ${{ env.pythonLocation }}/bin/python
+          SWR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SWR_KEY_ALIAS: swe1r
+          SWR_VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew assembleDebug --console=plain --stacktrace
+
+      - name: Check the signature
+        if: steps.key.outputs.signed == 'true'
+        run: |
+          apksigner="$ANDROID_HOME/build-tools/${BUILD_TOOLS}/apksigner"
+          certs=$("$apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk)
+          echo "$certs" | grep -i "SHA-256 digest: ${SIGNING_CERT_SHA256}" || { echo "$certs"; echo "not signed with the project's key"; exit 1; }
+          rm -f "$RUNNER_TEMP/swe1r.jks"
 
       - name: Name the APK after the commit
         id: apk
