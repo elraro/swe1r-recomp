@@ -6,7 +6,7 @@
 #   1. an inner build (SWR_GUEST, wasi-sdk) compiles the game and its Win32/DirectX stand-ins
 #      for wasm32 -> swe1r_guest.wasm, where pointers are 32 bits as on retail;
 #   2. wasm2c (WABT) turns that module into C;
-#   3. that C, the wasm2c runtime, and the native side -- SDL, Vulkan (port_vulkan.c), touch and
+#   3. that C, the wasm2c runtime, and the native side -- SDL, rendering (port_gpu.c), touch and
 #      gamepad input (port_input.c), WASI files and clocks (src/Port/wasm/host_*.c) -- build the
 #      target's libmain.so (Android) or swe1r_port (Linux).
 #
@@ -80,7 +80,7 @@ set(SWR_WASM_HOST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/wasm/host_main.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/wasm/host_sdl.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/wasm/host_wasi.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_vulkan.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_gpu.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_input.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_android.c)
 
@@ -98,14 +98,6 @@ target_include_directories(${SWR_PORT_TARGET} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Port
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/wasm)
-if(SWR_USE_SYSTEM_VULKAN_HEADERS)
-    find_package(Vulkan QUIET)
-    if(Vulkan_FOUND AND Vulkan_INCLUDE_DIRS)
-        target_include_directories(${SWR_PORT_TARGET} PRIVATE ${Vulkan_INCLUDE_DIRS})
-    endif()
-else()
-    target_include_directories(${SWR_PORT_TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vulkan/include)
-endif()
 target_compile_definitions(${SWR_PORT_TARGET} PRIVATE
     _GNU_SOURCE
     # Memory accesses are checked by guard pages around the wasm memory, without a signal
@@ -123,12 +115,11 @@ if(ANDROID)
     set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL ${CMAKE_CURRENT_BINARY_DIR}/SDL EXCLUDE_FROM_ALL)
-    target_link_libraries(${SWR_PORT_TARGET} PRIVATE SDL3::SDL3-shared vulkan android log m dl)
+    target_link_libraries(${SWR_PORT_TARGET} PRIVATE SDL3::SDL3-shared android log m dl)
     target_link_options(${SWR_PORT_TARGET} PRIVATE "-Wl,--no-undefined")
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
-    find_library(SWR_VULKAN_LIB NAMES vulkan libvulkan.so.1 REQUIRED)
     find_package(Threads REQUIRED)
-    target_link_libraries(${SWR_PORT_TARGET} PRIVATE PkgConfig::SDL3 ${SWR_VULKAN_LIB} Threads::Threads m dl)
+    target_link_libraries(${SWR_PORT_TARGET} PRIVATE PkgConfig::SDL3 Threads::Threads m dl)
 endif()

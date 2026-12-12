@@ -6,7 +6,7 @@
  * pitch (stdControl_ReadKeyAsAxis). Menu navigation goes through window messages, so buttons that
  * matter in menus also post WM_KEYDOWN/WM_KEYUP (port_w32.c).
  *
- * The touch overlay is drawn by port_vulkan.c into the bars left and right of the letterboxed
+ * The touch overlay is drawn by port_gpu.c into the bars left and right of the letterboxed
  * frame. Touches that miss every control act as the mouse in the game's frame. */
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -137,7 +137,7 @@ static const struct { const char* label; uint8_t dik; unsigned vk; } s_ctl[C_COU
     [C_CAMERA] = { "CAM",    K_GRAVE,  0 },
     [C_LOOK]   = { "BACK",   K_TAB,    0 },
 };
-/* sprite slots in port_vulkan.c: two per control (up, pressed), then the stick */
+/* sprite slots in port_gpu.c: two per control (up, pressed), then the stick */
 #define SLOT_CTL(c, pressed) ((c) * 2 + (pressed))
 #define SLOT_STICK_BASE (C_COUNT * 2)
 #define SLOT_STICK_KNOB (C_COUNT * 2 + 1)
@@ -242,8 +242,8 @@ static void render_circle_sprite(uint8_t* px, int size, float fill, float ring, 
     }
 }
 
-extern int port_vk_overlay_upload(int slot, const void* rgba, int w, int h);
-extern void port_vk_overlay_draw(int slot, int x, int y);
+extern int port_gpu_overlay_upload(int slot, const void* rgba, int w, int h);
+extern void port_gpu_overlay_draw(int slot, int x, int y);
 
 static void upload_circle(int slot, float r, float fill, float ring, uint8_t rr, uint8_t rg, uint8_t rb,
                           const uint8_t bg[3], const char* label)
@@ -253,7 +253,7 @@ static void upload_circle(int slot, float r, float fill, float ring, uint8_t rr,
     uint8_t* px = (uint8_t*)malloc((size_t)size * size * 4);
     if (!px) return;
     render_circle_sprite(px, size, fill, ring, rr, rg, rb, bg, label);
-    port_vk_overlay_upload(slot, px, size, size);
+    port_gpu_overlay_upload(slot, px, size, size);
     free(px);
 }
 
@@ -296,12 +296,12 @@ void Port_Input_DrawOverlay(int extW, int extH, int fx0, int fy0, int fx1, int f
     for (int c = 0; c < C_COUNT; c++) {
         const Circle* p = &s_ctlPos[c];
         int size = (int)(p->r * 2.0f + 0.5f);
-        port_vk_overlay_draw(SLOT_CTL(c, s_ctlDown[c] ? 1 : 0), (int)(p->cx - size * 0.5f), (int)(p->cy - size * 0.5f));
+        port_gpu_overlay_draw(SLOT_CTL(c, s_ctlDown[c] ? 1 : 0), (int)(p->cx - size * 0.5f), (int)(p->cy - size * 0.5f));
     }
     int bs = (int)(s_stickBase.r * 2.0f + 0.5f), ks = (int)(s_stickKnobR * 2.0f + 0.5f);
     float travel = s_stickBase.r - s_stickKnobR;
-    port_vk_overlay_draw(SLOT_STICK_BASE, (int)(s_stickBase.cx - bs * 0.5f), (int)(s_stickBase.cy - bs * 0.5f));
-    port_vk_overlay_draw(SLOT_STICK_KNOB, (int)(s_stickBase.cx + s_touchX * travel - ks * 0.5f),
+    port_gpu_overlay_draw(SLOT_STICK_BASE, (int)(s_stickBase.cx - bs * 0.5f), (int)(s_stickBase.cy - bs * 0.5f));
+    port_gpu_overlay_draw(SLOT_STICK_KNOB, (int)(s_stickBase.cx + s_touchX * travel - ks * 0.5f),
                          (int)(s_stickBase.cy - s_touchY * travel - ks * 0.5f));
 }
 

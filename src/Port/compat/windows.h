@@ -1,7 +1,7 @@
 #ifndef SWR_PORT_COMPAT_WINDOWS_H
 #define SWR_PORT_COMPAT_WINDOWS_H
 
-// Minimal Win32 compatibility layer for the SDL3/Vulkan port.
+// Minimal Win32 compatibility layer for the SDL3 port.
 //
 // The game was written against the Windows SDK, but its logic only needs a small
 // subset of the Win32 types.  This header supplies those types so the retail
@@ -1485,7 +1485,7 @@ typedef struct _EXCEPTION_POINTERS EXCEPTION_POINTERS;
 #define CONST_VTBL const
 
 // ---------------------------------------------------------------------------
-// Functions implemented by src/Port/port_win32.c (and the SDL3/Vulkan backends)
+// Functions implemented by src/Port/port_win32.c (and the SDL3 backends)
 // ---------------------------------------------------------------------------
 
 #include <stdio.h>

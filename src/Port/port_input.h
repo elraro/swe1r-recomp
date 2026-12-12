@@ -27,7 +27,7 @@ int Port_Input_KeyDown(int dik);
 /* 0..1 for the arrow keys from a stick, else 0 or 1. */
 float Port_Input_KeyAxis(int dik);
 int Port_Input_MouseButtonDown(void);
-/* port_vulkan.c calls this while presenting: queues the touch overlay's sprites. */
+/* port_gpu.c calls this while presenting: queues the touch overlay's sprites. */
 void Port_Input_DrawOverlay(int extW, int extH, int fx0, int fy0, int fx1, int fy1);
 
 #ifdef __cplusplus

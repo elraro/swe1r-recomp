@@ -27,17 +27,17 @@ int Port_GetWindowWidth(void) { return s_win_w; }
 int Port_GetWindowHeight(void) { return s_win_h; }
 void Port_SetWindowSize(int w, int h) { s_win_w = w; s_win_h = h; if (s_window) SDL_SetWindowSize(s_window, w, h); }
 
-extern void port_vk_window_changed(int surface_lost);
-extern int port_vk_window_to_frame(float wx, float wy, int frameW, int frameH, float* fx, float* fy);
+extern void port_gpu_window_changed(int surface_lost);
+extern int port_gpu_window_to_frame(float wx, float wy, int frameW, int frameH, float* fx, float* fy);
 
 /* A mouse position in the window (SDL's window coordinates) to the game's frame: the picture is
- * letterboxed into the window (port_vulkan.c), the game sees its display mode's coordinates. */
+ * letterboxed into the window (port_gpu.c), the game sees its display mode's coordinates. */
 static void window_to_game(float x, float y, int* gx, int* gy)
 {
     float density = s_window ? SDL_GetWindowPixelDensity(s_window) : 1.0f;
     float fx, fy;
     if (density <= 0.0f) density = 1.0f;
-    port_vk_window_to_frame(x * density, y * density, s_win_w, s_win_h, &fx, &fy);
+    port_gpu_window_to_frame(x * density, y * density, s_win_w, s_win_h, &fx, &fy);
     *gx = (int)fx;
     *gy = (int)fy;
 }
@@ -66,7 +66,7 @@ static int push_input_message(void)
     }
     if (Port_Input_NextMouse(&m)) {
         float fx, fy;
-        port_vk_window_to_frame(m.x, m.y, s_win_w, s_win_h, &fx, &fy);
+        port_gpu_window_to_frame(m.x, m.y, s_win_w, s_win_h, &fx, &fy);
         int x = (int)fx, y = (int)fy;
         UINT msg = m.message == 1 ? WM_LBUTTONDOWN : m.message == 2 ? WM_LBUTTONUP : WM_MOUSEMOVE;
         s_mouse_x = x; s_mouse_y = y;
@@ -111,11 +111,11 @@ void Port_PumpSDLEvents(void)
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             /* The window is only where the picture goes (letterboxed); the game keeps its display
              * mode's size (s_win_w/s_win_h, set through SetDisplayMode/SetWindowPos). */
-            port_vk_window_changed(0);
+            port_gpu_window_changed(0);
             break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
-            /* Android gives the activity a new native window: the Vulkan surface must follow. */
-            port_vk_window_changed(1);
+            /* Android gives the activity a new native window: the GPU swapchain must follow. */
+            port_gpu_window_changed(1);
             break;
         case SDL_EVENT_MOUSE_MOTION: {
             int x, y;

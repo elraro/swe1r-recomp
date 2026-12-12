@@ -27,18 +27,17 @@ if (NOT PYTHON_EXECUTABLE)
 endif()
 
 option(SWR_STANDALONE_OWNED_GUARDED "Diagnostic: every owned global ends at a guard page (finds reads/writes past it)" OFF)
-option(SWR_PORT_LINUX "Build the Linux/SDL3/Vulkan port" OFF)
-option(SWR_USE_SYSTEM_VULKAN_HEADERS "Use system Vulkan headers instead of vendored third_party/vulkan/include" OFF)
+option(SWR_PORT_LINUX "Build the Linux/SDL3 port (rendering on SDL's GPU API)" OFF)
 
 option(SWR_PORT_WASM "Build the port for a 64-bit target: the game as wasm32, translated to C by wasm2c (BUILD_ANDROID.md)" OFF)
 
-# The SDL3/Vulkan port serves Linux (SWR_PORT_LINUX) and Android (any NDK build, see android/).
+# The SDL3 port (rendering on SDL's GPU API, src/Port/port_gpu.c) serves Linux (SWR_PORT_LINUX) and Android (any NDK build, see android/).
 # Android builds the same port as libmain.so, the library SDL's Java activity loads.
 #
 # The game keeps pointers in 32-bit slots (retail data, asset files, the hook table), so it is
 # compiled for a 32-bit target only. 32-bit ABIs build it natively. 64-bit ones (arm64-v8a,
 # x86_64, a 64-bit Linux) take SWR_PORT_WASM: the game is built for wasm32 (SWR_GUEST, an inner
-# build with wasi-sdk), wasm2c turns that into C, and the native side (SDL, Vulkan, files) runs
+# build with wasi-sdk), wasm2c turns that into C, and the native side (SDL, rendering, files) runs
 # it (src/Port/wasm/).
 if(SWR_GUEST)
     set(SWR_PORT ON)
@@ -193,14 +192,6 @@ target_link_libraries(swr_global_sizes PRIVATE swe1r_globals)
 target_include_directories(swr_global_sizes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/generated)
 if(SWR_PORT)
     target_include_directories(swr_global_sizes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/compat)
-    if(SWR_USE_SYSTEM_VULKAN_HEADERS)
-        find_package(Vulkan QUIET)
-        if(Vulkan_FOUND AND Vulkan_INCLUDE_DIRS)
-            target_include_directories(swr_global_sizes PRIVATE ${Vulkan_INCLUDE_DIRS})
-        endif()
-    else()
-        target_include_directories(swr_global_sizes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vulkan/include)
-    endif()
     target_compile_options(swr_global_sizes PRIVATE ${SWR_PORT_ARCH_FLAGS})
     if(NOT ANDROID AND NOT SWR_GUEST)
         target_link_options(swr_global_sizes PRIVATE ${SWR_PORT_LINK_FLAGS})
@@ -232,7 +223,7 @@ else()
 endif()
 
 if(SWR_PORT)
-    # POSIX port (Linux, Android): SDL3 window/input + fake DDraw/D3D backed by Vulkan.
+    # POSIX port (Linux, Android): SDL3 window/input + fake DDraw/D3D drawn with SDL's GPU API.
     set(PORT_SOURCES ${SOURCES})
     list(REMOVE_ITEM PORT_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/src/main.c
@@ -244,10 +235,10 @@ if(SWR_PORT)
     )
     file(GLOB PORT_OWN CONFIGURE_DEPENDS src/Port/port_*.c)
     if(SWR_GUEST)
-        # The wasm32 game: SDL, Vulkan, touch/gamepad input and Android start-up stay native
+        # The wasm32 game: SDL, rendering, touch/gamepad input and Android start-up stay native
         # (cmake/WasmPort.cmake); src/Port/wasm/guest_*.c reach them as wasm imports.
         list(REMOVE_ITEM PORT_OWN
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_vulkan.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_gpu.c
             ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_input.c
             ${CMAKE_CURRENT_SOURCE_DIR}/src/Port/port_android.c)
         file(GLOB PORT_GUEST CONFIGURE_DEPENDS src/Port/wasm/guest_*.c)
@@ -299,17 +290,6 @@ if(SWR_PORT)
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/smushplay
         ${CMAKE_CURRENT_SOURCE_DIR}/standalone
         ${OWNED_DIR})
-    if(SWR_USE_SYSTEM_VULKAN_HEADERS)
-        find_package(Vulkan QUIET)
-        if(Vulkan_FOUND AND Vulkan_INCLUDE_DIRS)
-            target_include_directories(${SWR_PORT_TARGET} PRIVATE ${Vulkan_INCLUDE_DIRS})
-            message(STATUS "SWR: using system Vulkan headers: ${Vulkan_INCLUDE_DIRS}")
-        else()
-            message(STATUS "SWR: SWR_USE_SYSTEM_VULKAN_HEADERS=ON but Vulkan package not found; relying on system include paths")
-        endif()
-    else()
-        target_include_directories(${SWR_PORT_TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vulkan/include)
-    endif()
     target_compile_definitions(${SWR_PORT_TARGET} PRIVATE
         GLFW_INCLUDE_NONE=1 SWR_STANDALONE=1 SWR_DATA_RELOC=1 SWR_GLOBALS_OWNED=1
         _GNU_SOURCE)
@@ -342,7 +322,7 @@ if(SWR_PORT)
             # lie there. The stack starts at 24 MiB too and would have to pass 8.5 MiB to reach
             # it (retail used 1 MiB). guest_main.c checks the layout at start-up.
             "-Wl,-z,stack-size=25165824" "-Wl,--stack-first"
-            # Guest functions the native side calls back (port_vulkan.c).
+            # Guest functions the native side calls back (port_gpu.c).
             "-Wl,--export=port_ddraw_tss_address_u" "-Wl,--export=port_ddraw_tss_address_v"
             "-Wl,--export=malloc" "-Wl,--export=free"
             -lwasi-emulated-signal -lwasi-emulated-mman -lwasi-emulated-process-clocks)
@@ -369,22 +349,14 @@ if(SWR_PORT)
         target_compile_options(${SWR_PORT_TARGET} PRIVATE -Wno-ignored-attributes
             -Wno-error=format-security -Wno-error=incompatible-pointer-types-discards-qualifiers
             $<$<COMPILE_LANGUAGE:CXX>:-Wno-register>)
-        # Vulkan, the Android log and zlib come with the platform; pthread lives in bionic's libc.
-        target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals SDL3::SDL3-shared vulkan android log z m dl)
+        # The Android log and zlib come with the platform; pthread lives in bionic's libc. SDL
+        # loads Vulkan itself.
+        target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals SDL3::SDL3-shared android log z m dl)
         target_link_options(${SWR_PORT_TARGET} PRIVATE "-Wl,--no-undefined")
     else()
         find_package(PkgConfig REQUIRED)
         pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
-        if(SWR_USE_SYSTEM_VULKAN_HEADERS)
-            find_package(Vulkan QUIET)
-            if(Vulkan_FOUND)
-                target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals PkgConfig::SDL3 Vulkan::Vulkan m dl pthread z)
-            else()
-                target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals PkgConfig::SDL3 vulkan m dl pthread z)
-            endif()
-        else()
-            target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals PkgConfig::SDL3 vulkan m dl pthread z)
-        endif()
+        target_link_libraries(${SWR_PORT_TARGET} PRIVATE swe1r_globals PkgConfig::SDL3 m dl pthread z)
     endif()
 else()
     file(GLOB STANDALONE_OWN standalone/*.c)
