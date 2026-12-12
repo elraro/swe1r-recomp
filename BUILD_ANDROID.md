@@ -171,7 +171,7 @@ The back button acts as Escape.
   and track selection, and runs a race on Tatooine with the HUD, timer and minimap. `arm64-v8a`
   is built the same way but was not run on a device. No 32-bit build was run with game data
   after the changes of December 2026 (`-fwrapv`, the texture `QueryInterface` fix).
-- The intro videos cannot be skipped.
+- In that test the intro videos did not skip on a tap, Enter, Escape or the BACK control.
 
 - The screen stays in landscape, fullscreen. The game's frame is letterboxed (aspect kept) into
   the screen, and touch and mouse positions map back to the game's coordinates.
