@@ -147,6 +147,7 @@ static Circle s_ctlPos[C_COUNT];
 static Circle s_stickBase;
 static float s_stickKnobR;
 static int s_layoutW, s_layoutH; /* layout made for this swapchain size */
+static int s_layoutSafe[4];        /* ... and this safe area (cutouts, system bars) */
 static int s_screenW, s_screenH; /* swapchain size, last frame */
 static int s_frame[4];           /* frame rect in swapchain pixels */
 static int s_overlayOn = -1;     /* -1: not decided yet */
@@ -259,18 +260,20 @@ static void upload_circle(int slot, float r, float fill, float ring, uint8_t rr,
 
 /* Positions in units of 1% of the screen height, anchored to the left and right edges, so the
  * controls sit in the letterbox bars of any wide screen. */
-static void make_layout(int w, int h)
+/* Lays the controls out in the safe area (x0,y0)-(x1,y1) of a w x h screen. */
+static void make_layout(int w, int h, int x0, int y0, int x1, int y1)
 {
-    float u = h / 100.0f;
-    s_ctlPos[C_PAUSE]  = (Circle){ w - 8 * u,  9 * u,  6.5f * u };
-    s_ctlPos[C_REPAIR] = (Circle){ w - 25 * u, 9 * u,  6.5f * u };
-    s_ctlPos[C_BRAKE]  = (Circle){ w - 29 * u, 31 * u, 9 * u };
-    s_ctlPos[C_SLIDE]  = (Circle){ w - 11 * u, 42 * u, 8 * u };
-    s_ctlPos[C_BOOST]  = (Circle){ w - 28.5f * u, 55 * u, 9.5f * u };
-    s_ctlPos[C_THRUST] = (Circle){ w - 17 * u, 80 * u, 14 * u };
-    s_ctlPos[C_CAMERA] = (Circle){ 8 * u,      9 * u,  6.5f * u };
-    s_ctlPos[C_LOOK]   = (Circle){ 25 * u,     9 * u,  6.5f * u };
-    s_stickBase        = (Circle){ 20 * u,     70 * u, 17 * u };
+    float u = (y1 - y0) / 100.0f;
+    float L = (float)x0, R = (float)x1, T = (float)y0;
+    s_ctlPos[C_PAUSE]  = (Circle){ R - 8 * u,  T + 9 * u,  6.5f * u };
+    s_ctlPos[C_REPAIR] = (Circle){ R - 25 * u, T + 9 * u,  6.5f * u };
+    s_ctlPos[C_BRAKE]  = (Circle){ R - 29 * u, T + 31 * u, 9 * u };
+    s_ctlPos[C_SLIDE]  = (Circle){ R - 11 * u, T + 42 * u, 8 * u };
+    s_ctlPos[C_BOOST]  = (Circle){ R - 28.5f * u, T + 55 * u, 9.5f * u };
+    s_ctlPos[C_THRUST] = (Circle){ R - 17 * u, T + 80 * u, 14 * u };
+    s_ctlPos[C_CAMERA] = (Circle){ L + 8 * u,  T + 9 * u,  6.5f * u };
+    s_ctlPos[C_LOOK]   = (Circle){ L + 25 * u, T + 9 * u,  6.5f * u };
+    s_stickBase        = (Circle){ L + 20 * u, T + 70 * u, 17 * u };
     s_stickKnobR = 7 * u;
 
     static const uint8_t black[3] = { 0, 0, 0 };
@@ -284,15 +287,19 @@ static void make_layout(int w, int h)
     upload_circle(SLOT_STICK_BASE, s_stickBase.r, baseFill, 0.6f, 255, 255, 255, black, NULL);
     upload_circle(SLOT_STICK_KNOB, s_stickKnobR, 0.55f, 0.95f, 255, 255, 255, baseBg, NULL);
     s_layoutW = w; s_layoutH = h;
+    s_layoutSafe[0] = x0; s_layoutSafe[1] = y0; s_layoutSafe[2] = x1; s_layoutSafe[3] = y1;
 }
 
-void Port_Input_DrawOverlay(int extW, int extH, int fx0, int fy0, int fx1, int fy1)
+void Port_Input_DrawOverlay(int extW, int extH, int sx0, int sy0, int sx1, int sy1,
+                            int fx0, int fy0, int fx1, int fy1)
 {
     s_frame[0] = fx0; s_frame[1] = fy0; s_frame[2] = fx1; s_frame[3] = fy1;
     /* touches need the screen size even while the overlay is hidden (touch-as-mouse) */
     s_screenW = extW; s_screenH = extH;
     if (!overlay_enabled()) return;
-    if (extW != s_layoutW || extH != s_layoutH) make_layout(extW, extH);
+    if (extW != s_layoutW || extH != s_layoutH || sx0 != s_layoutSafe[0] || sy0 != s_layoutSafe[1] ||
+        sx1 != s_layoutSafe[2] || sy1 != s_layoutSafe[3])
+        make_layout(extW, extH, sx0, sy0, sx1, sy1);
     for (int c = 0; c < C_COUNT; c++) {
         const Circle* p = &s_ctlPos[c];
         int size = (int)(p->r * 2.0f + 0.5f);

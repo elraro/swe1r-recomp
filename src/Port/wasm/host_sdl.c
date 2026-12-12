@@ -70,6 +70,12 @@ void w2c_env_SDL_PumpEvents(struct w2c_env* e) { (void)e; SDL_PumpEvents(); }
 u32 w2c_env_SDL_CreateWindow(struct w2c_env* e, u32 title, u32 w, u32 h, u64 flags)
 {
     (void)e;
+#ifdef __ANDROID__
+    /* Immersive, as port_w32.c asks for on Android: the guest is built for wasm32, where
+     * __ANDROID__ is not defined, so it is added here. Without it the status and navigation
+     * bars stay, and from Android 15 the game is drawn under them. */
+    flags |= SDL_WINDOW_FULLSCREEN;
+#endif
     return handle_of(SDL_CreateWindow((const char*)swrhost_ptr(title), (int)w, (int)h, (SDL_WindowFlags)flags));
 }
 u32 w2c_env_SDL_ShowWindow(struct w2c_env* e, u32 win) { (void)e; return SDL_ShowWindow((SDL_Window*)handle_get(win)); }

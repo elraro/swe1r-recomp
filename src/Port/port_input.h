@@ -28,7 +28,8 @@ int Port_Input_KeyDown(int dik);
 float Port_Input_KeyAxis(int dik);
 int Port_Input_MouseButtonDown(void);
 /* port_gpu.c calls this while presenting: queues the touch overlay's sprites. */
-void Port_Input_DrawOverlay(int extW, int extH, int fx0, int fy0, int fx1, int fy1);
+void Port_Input_DrawOverlay(int extW, int extH, int sx0, int sy0, int sx1, int sy1,
+                            int fx0, int fy0, int fx1, int fy1);
 
 #ifdef __cplusplus
 }

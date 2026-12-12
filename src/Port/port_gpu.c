@@ -376,16 +376,39 @@ int port_gpu_init(SDL_Window* window)
     return 1;
 }
 
-/* Where a srcW x srcH frame lands in a dw x dh swapchain image: as large as fits, aspect kept,
- * centered. */
+/* The part of a dw x dh swapchain image nothing covers (camera cutouts, system bars when they
+ * show), in its pixels: SDL's safe area, scaled from window coordinates. */
+static void safe_rect(Uint32 dw, Uint32 dh, Uint32 r[4])
+{
+    r[0] = 0; r[1] = 0; r[2] = dw; r[3] = dh;
+    SDL_Rect sa;
+    int ww = 0, wh = 0;
+    if (!s_window || !SDL_GetWindowSafeArea(s_window, &sa) || sa.w <= 0 || sa.h <= 0) return;
+    SDL_GetWindowSize(s_window, &ww, &wh);
+    if (ww <= 0 || wh <= 0) return;
+    Uint32 x0 = (Uint32)((uint64_t)(sa.x > 0 ? sa.x : 0) * dw / (Uint32)ww);
+    Uint32 y0 = (Uint32)((uint64_t)(sa.y > 0 ? sa.y : 0) * dh / (Uint32)wh);
+    Uint32 x1 = (Uint32)((uint64_t)(sa.x + sa.w) * dw / (Uint32)ww);
+    Uint32 y1 = (Uint32)((uint64_t)(sa.y + sa.h) * dh / (Uint32)wh);
+    if (x1 > dw) x1 = dw;
+    if (y1 > dh) y1 = dh;
+    if (x1 <= x0 + dw / 2 || y1 <= y0 + dh / 2) return; /* implausible: use the whole image */
+    r[0] = x0; r[1] = y0; r[2] = x1; r[3] = y1;
+}
+
+/* Where a srcW x srcH frame lands in a dw x dh swapchain image: as large as fits in the safe
+ * area, aspect kept, centered in it. */
 static void letterbox_rect(Uint32 srcW, Uint32 srcH, Uint32 dw, Uint32 dh, Uint32* x, Uint32* y, Uint32* w, Uint32* h)
 {
-    Uint32 fw = dw, fh = dh;
+    Uint32 sr[4];
+    safe_rect(dw, dh, sr);
+    Uint32 aw = sr[2] - sr[0], ah = sr[3] - sr[1];
+    Uint32 fw = aw, fh = ah;
     if (srcW && srcH) {
-        if ((uint64_t)dw * srcH > (uint64_t)dh * srcW) fw = (Uint32)((uint64_t)dh * srcW / srcH);
-        else fh = (Uint32)((uint64_t)dw * srcH / srcW);
+        if ((uint64_t)aw * srcH > (uint64_t)ah * srcW) fw = (Uint32)((uint64_t)ah * srcW / srcH);
+        else fh = (Uint32)((uint64_t)aw * srcH / srcW);
     }
-    *x = (dw - fw) / 2; *y = (dh - fh) / 2; *w = fw; *h = fh;
+    *x = sr[0] + (aw - fw) / 2; *y = sr[1] + (ah - fh) / 2; *w = fw; *h = fh;
 }
 
 /* Called when the window changes size or comes back from the background. SDL recreates the
@@ -431,8 +454,10 @@ static OvSprite s_ov[PORT_GPU_OVERLAY_SLOTS];
 static OvDraw s_ovDraws[PORT_GPU_OVERLAY_DRAWS];
 static int s_ovDrawCount = 0;
 
-/* port_input.c: lays out and queues the overlay for this frame (frame rect in swapchain pixels). */
-extern void Port_Input_DrawOverlay(int extW, int extH, int fx0, int fy0, int fx1, int fy1);
+/* port_input.c: lays out and queues the overlay for this frame (safe area and frame rect in
+ * swapchain pixels). */
+extern void Port_Input_DrawOverlay(int extW, int extH, int sx0, int sy0, int sx1, int sy1,
+                                   int fx0, int fy0, int fx1, int fy1);
 
 int port_gpu_overlay_upload(int slot, const void* rgba, int w, int h)
 {
@@ -476,7 +501,10 @@ static void present_to_swapchain(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src,
     SDL_BlitGPUTexture(cmd, &blit);
 
     s_ovDrawCount = 0;
-    Port_Input_DrawOverlay((int)sw, (int)sh, (int)x, (int)y, (int)(x + w), (int)(y + h));
+    Uint32 sr[4];
+    safe_rect(sw, sh, sr);
+    Port_Input_DrawOverlay((int)sw, (int)sh, (int)sr[0], (int)sr[1], (int)sr[2], (int)sr[3],
+                           (int)x, (int)y, (int)(x + w), (int)(y + h));
     for (int i = 0; i < s_ovDrawCount; i++) {
         const OvSprite* o = &s_ov[s_ovDraws[i].slot];
         int x0 = s_ovDraws[i].x, y0 = s_ovDraws[i].y, x1 = x0 + o->w, y1 = y0 + o->h;

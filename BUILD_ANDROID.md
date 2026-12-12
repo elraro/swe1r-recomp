@@ -209,8 +209,16 @@ The back button acts as Escape.
   after the changes of December 2026 (`-fwrapv`, the texture `QueryInterface` fix).
 - In that test the intro videos did not skip on a tap, Enter, Escape or the BACK control.
 
-- The screen stays in landscape, fullscreen. The game's frame is letterboxed (aspect kept) into
-  the screen, and touch and mouse positions map back to the game's coordinates.
+- The screen stays in landscape, fullscreen (immersive: no status or navigation bar; a swipe
+  from an edge shows them for a moment). The game's frame is letterboxed (aspect kept) into the
+  window's safe area, the part no camera cutout, gesture zone or visible system bar covers, and
+  the touch controls are laid out in the same area; touch and mouse positions map back to the
+  game's coordinates. (From Android 15 an app's window always extends under the system bars;
+  before the 64-bit build asked for fullscreen, the game was drawn under them there.)
+- Android recreates an activity for some changes it cannot declare as handled, such as the
+  resource overlays loaded a few seconds after the device boots. SDL cannot carry on in a new
+  activity, so the game closes; starting it again works. Seen on the emulator when the game was
+  started right after boot.
 - Rendering (`src/Port/port_gpu.c`, after Thraen's SDL GPU renderer) goes through SDL's GPU
   API, on Vulkan. SDL picks the swapchain's format and alpha mode, leaves rotation to the
   compositor and rebuilds the swapchain when the app comes back from the background. Tested on
