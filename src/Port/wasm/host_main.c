@@ -46,6 +46,9 @@ static void* run_game(void* arg)
     swrhost_wasi_init(a->argc, a->argv);
     wasm2c_swe1r_instantiate(&s_instance, &s_env, &s_wasi);
     swrhost_instance = &s_instance;
+    /* a crash address minus this is the guest address */
+    fprintf(stderr, "[port] guest memory at %p, %llu bytes\n", (void*)s_instance.w2c_memory.data,
+            (unsigned long long)s_instance.w2c_memory.size);
 
     trap = wasm_rt_impl_try();
     if (trap == WASM_RT_TRAP_NONE) {
