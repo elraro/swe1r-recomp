@@ -48,6 +48,8 @@ public class SetupActivity extends Activity {
     private Button cancel;
     private Thread worker;
     private volatile boolean cancelRequested;
+    /** An import is running in this process: possibly started by an earlier instance. */
+    private static volatile boolean importing;
     private boolean resumed;
     private boolean startWhenResumed;
     private long lastUpdate;
@@ -55,6 +57,16 @@ public class SetupActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (importing) {
+            // An earlier instance is still copying (its thread outlives it): leave its staging
+            // folder alone, and say so.
+            buildUi();
+            setBusy(true);
+            cancel.setVisibility(View.GONE);
+            status.setText(R.string.setup_still_copying);
+            waitForOtherImport();
+            return;
+        }
         File own = getExternalFilesDir(null);
         if (own != null)
             GameImport.cleanUp(own);
@@ -73,8 +85,8 @@ public class SetupActivity extends Activity {
             startGame();
             return;
         }
-        // back from the "All files access" settings screen
-        if (worker == null && status != null && gameReady())
+        // back from the "All files access" settings screen, or an earlier instance's import done
+        if (worker == null && !importing && status != null && gameReady())
             startGame();
     }
 
@@ -82,6 +94,33 @@ public class SetupActivity extends Activity {
     protected void onPause() {
         super.onPause();
         resumed = false;
+    }
+
+    private void waitForOtherImport() {
+        status.postDelayed(() -> {
+            if (isFinishing())
+                return;
+            if (importing) {
+                waitForOtherImport();
+            } else if (gameReady()) {
+                if (resumed)
+                    startGame();
+                else
+                    startWhenResumed = true;
+            } else {
+                setBusy(false);
+                status.setText("");
+            }
+        }, 1000);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (worker != null) {
+            moveTaskToBack(true); // keep copying; finishing would leave the thread without a screen
+            return;
+        }
+        super.onBackPressed();
     }
 
     private boolean gameReady() {
@@ -241,6 +280,7 @@ public class SetupActivity extends Activity {
         }
 
         cancelRequested = false;
+        importing = true;
         setBusy(true);
         status.setText(R.string.setup_copying);
         worker = new Thread(() -> {
@@ -272,6 +312,7 @@ public class SetupActivity extends Activity {
                 error = cancelRequested ? null : String.valueOf(e.getMessage());
             } finally {
                 try { pfd.close(); } catch (IOException ignored) {}
+                importing = false;
             }
             final String err = error;
             runOnUiThread(() -> {
